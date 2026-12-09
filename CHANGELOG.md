@@ -6,6 +6,26 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- A `<version>-slim` runner image: the runner and its templates only, on
+  the same base as the server image and around 70 MB, for operators who
+  bring their own harnesses in a derived image or on a mounted volume
+  (#51). The default build target still carries Claude Code and OpenCode,
+  so `docker build`, the compose runner profile and the Kubernetes
+  manifests all produce and use the same image as before; like every
+  image here it has moved to Node 26 and to pinned harness versions.
+
+### Changed
+- Both images now build on Node 26, the current LTS. The declared floor
+  stays at Node 22, which is supported until April 2027, and CI tests 22,
+  24 and 26.
+- The harness versions in the runner image are pinned and exposed as
+  build args, so a build is reproducible and a harness cannot change
+  between builds; override with `--build-arg`.
+- Every GitHub Action in CI is bumped to its current major, several of
+  them three majors on, and a Dependabot config now watches the actions
+  and the base images so they cannot drift that far again unnoticed.
+
 ## [0.6.1] - 2026-10-25
 
 ### Added

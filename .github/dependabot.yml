@@ -1,0 +1,24 @@
+# The project has no runtime or dev dependencies, so nothing here watches npm.
+# What does drift is CI and the base images: seven actions fell as far as three
+# majors behind before anyone noticed.
+#
+# Not covered, both bumped by hand: the harness versions pinned as build args
+# in Dockerfile.runner, since the docker ecosystem reads FROM lines rather than
+# npm versions inside a RUN; and the image digests pinned in
+# deploy/kubernetes/base, which are set per release against the images that
+# release publishes.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "CI"
+  - package-ecosystem: docker
+    directories:
+      - /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "Images"

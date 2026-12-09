@@ -448,9 +448,15 @@ beside the server from the `maindmeld-runner` image, which carries Claude
 Code and OpenCode; put the runner's token and your provider keys in
 `.env`, and harness logins persist in the `runner-home` volume. On
 Kubernetes the base manifests deploy the same image as its own
-Deployment. Neither sees the Docker socket; handing it to the runner
-container is an opt-in commented in `compose.yaml`, and never applies to
-the server.
+Deployment. Each release also publishes `<version>-slim`: the same runner
+and templates with no harness preinstalled, around 70 MB rather than a
+few hundred, for operators who bring their own in a derived image or on a
+mounted volume. A launch naming a harness the image does not carry fails
+to find its binary, so use the slim tag only where you supply them.
+
+Neither image sees the Docker socket; handing it to the runner container
+is an opt-in commented in `compose.yaml`, and never applies to the
+server.
 
 Ready-made entries, MCP configurations, and prompt templates for Claude
 Code, OpenCode, Gemini CLI, Codex, Hermes, and Pi are in
