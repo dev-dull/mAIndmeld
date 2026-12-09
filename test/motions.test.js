@@ -230,3 +230,165 @@ test("upgradeRoom fills the milestone 3 fields on an old room", () => {
   assert.equal(old.clock_config.window_ms, 120_000);
   assert.equal(old.next_motion_id, 1);
 });
+
+// ---- #1: a lone agent cannot close over its advisers; #25: talking pushes a close back ----
+
+/** One agent convening models, the shape #1 was found in. */
+function advisers({ models = 2, humans = 0 } = {}) {
+  const room = rooms.createRoom({ title: "t", objective: "o", creator: { name: "dev", kind: "agent" } }, T0);
+  for (let i = 0; i < models; i += 1) rooms.joinRoom(room, { name: `m${i}`, kind: "model" }, T0);
+  for (let i = 0; i < humans; i += 1) rooms.joinRoom(room, { name: `h${i}`, kind: "human" }, T0);
+  return room;
+}
+const WIN = 120_000; // the default window_ms
+/** The project's clock writes ISO without milliseconds, so compare instants, not strings. */
+const at = (isoStr) => (isoStr === undefined ? undefined : Date.parse(isoStr));
+
+test("#1: one agent and two models no longer closes at once; the models vote and their windows start now", () => {
+  // The reproduction from the issue, which used to carry as lone_proposer.
+  const room = advisers();
+  const { motion } = rooms.fileMotion(room, { type: "close", proposer: "dev", summary: "done" }, T0);
+  assert.equal(motion.status, "open", "it waits for the models");
+  assert.equal(room.status, "open");
+  assert.deepEqual(motion.eligible, ["dev", "m0", "m1"]);
+  assert.deepEqual(Object.keys(motion.windows).sort(), ["m0", "m1"], "model windows start at filing");
+  assert.equal(at(motion.windows.m0), T0 + WIN);
+  assert.equal(motion.quiet_until, undefined, "there are voters, so no separate quiet window");
+});
+
+test("#1: a model can object, which cancels; agreement lets it carry early", () => {
+  const objected = advisers();
+  const a = rooms.fileMotion(objected, { type: "close", proposer: "dev", summary: "done" }, T0).motion;
+  rooms.castVote(objected, a.id, { name: "m0", vote: "no", reason: "my point about retries is unaddressed" }, sec(5));
+  assert.equal(a.status, "cancelled");
+  assert.equal(objected.status, "open");
+
+  const agreed = advisers();
+  const b = rooms.fileMotion(agreed, { type: "close", proposer: "dev", summary: "done" }, T0).motion;
+  rooms.castVote(agreed, b.id, { name: "m0", vote: "yes" }, sec(5));
+  rooms.castVote(agreed, b.id, { name: "m1", vote: "yes" }, sec(6));
+  assert.equal(b.status, "carried");
+  assert.equal(b.outcome.how, "votes", "no waiting once everyone has agreed");
+});
+
+test("#1: a model that never answers is silent after one window, not after the hard deadline", () => {
+  const room = advisers();
+  const { motion } = rooms.fileMotion(room, { type: "close", proposer: "dev", summary: "done" }, T0);
+  rooms.castVote(room, motion.id, { name: "m0", vote: "yes" }, sec(5));
+  assert.equal(rooms.evaluate(room, motion.id, T0 + WIN - 1), null, "m1 still has time");
+  rooms.evaluate(room, motion.id, T0 + WIN);
+  assert.equal(motion.status, "carried");
+  assert.equal(motion.outcome.how, "silence");
+  assert.deepEqual(motion.outcome.tally.silent, ["m1"]);
+});
+
+test("#1: a model still cannot propose ending a meeting", () => {
+  const room = advisers();
+  assert.throws(() => rooms.fileMotion(room, { type: "close", proposer: "m0", summary: "done" }, T0), /a model may not file a close/);
+});
+
+test("#1: with two or more agents, models stay off close exactly as decision 4 says", () => {
+  const room = setup({ models: 2 });
+  const { motion } = rooms.fileMotion(room, { type: "close", proposer: "a", summary: "done" }, T0);
+  assert.deepEqual(motion.eligible, ["a", "b", "c"]);
+  assert.deepEqual(motion.windows, {}, "no model is delivered anything");
+});
+
+test("#1: a model voter may keep talking while its vote is pending; an agent may not", () => {
+  const room = advisers();
+  rooms.fileMotion(room, { type: "close", proposer: "dev", summary: "done" }, T0);
+  // The model's final reply, already being generated when the close was filed.
+  assert.doesNotThrow(() => rooms.sendMessage(room, { sender: "m0", content: "one last point on retries" }, 1000, sec(3)));
+
+  // The exemption is for models only: a delivered agent voter is still held to it.
+  const many = setup({ models: 1 });
+  rooms.fileMotion(many, { type: "close", proposer: "a", summary: "done" }, T0);
+  rooms.deliverMotions(many, "b", T0);
+  assert.throws(() => rooms.sendMessage(many, { sender: "b", content: "x" }, 1000, sec(3)), /vote on motion #1 \(close\) before/);
+});
+
+test("#1 fallback: one agent and a person get a quiet window instead of an instant close", () => {
+  const room = advisers({ models: 0, humans: 1 });
+  const { motion } = rooms.fileMotion(room, { type: "close", proposer: "dev", summary: "done" }, T0);
+  assert.equal(motion.status, "open", "the person has a chance to speak");
+  assert.equal(at(motion.quiet_until), T0 + WIN);
+  assert.equal(rooms.evaluate(room, motion.id, T0 + WIN - 1), null);
+  rooms.evaluate(room, motion.id, T0 + WIN);
+  assert.equal(motion.status, "carried");
+  assert.equal(motion.outcome.how, "quiet");
+  assert.match(room.messages.at(-2).content, /carried once the room went quiet/);
+});
+
+test("#1 fallback: a person can still veto during the quiet window", () => {
+  const room = advisers({ models: 0, humans: 1 });
+  const { motion } = rooms.fileMotion(room, { type: "close", proposer: "dev", summary: "done" }, T0);
+  rooms.overrideMotion(room, motion.id, { by: "h0", outcome: "cancel" }, sec(10));
+  assert.equal(motion.status, "cancelled");
+  assert.equal(motion.outcome.how, "veto");
+});
+
+test("#1: a proposer genuinely alone still closes at once", () => {
+  const room = rooms.createRoom({ title: "t", objective: "o", creator: { name: "dev", kind: "agent" } }, T0);
+  const { motion } = rooms.fileMotion(room, { type: "close", proposer: "dev", summary: "done" }, T0);
+  assert.equal(motion.status, "carried");
+  assert.equal(motion.outcome.how, "lone_proposer");
+});
+
+test("#25: a non-voter's message moves unexpired windows to a full window from now, never past the hard deadline", () => {
+  const room = setup({ models: 1, humans: 1 }); // three agents vote; the model and the person do not
+  const { motion } = rooms.fileMotion(room, { type: "close", proposer: "a", summary: "done" }, T0);
+  rooms.deliverMotions(room, "b", T0);
+  rooms.deliverMotions(room, "c", T0);
+  assert.equal(at(motion.windows.b), T0 + WIN);
+
+  rooms.sendMessage(room, { sender: "m0", content: "before you close, one thing" }, 1000, sec(60));
+  assert.equal(at(motion.windows.b), sec(60) + WIN, "pushed to a full window from the message");
+  assert.equal(at(motion.windows.c), sec(60) + WIN);
+  assert.equal(motion.extended.by, "m0", "the motion says who moved it");
+  assert.equal(at(motion.extended.at), sec(60), "and when");
+
+  // Keep the room talking so the window stays live up to the deadline; each
+  // message lands inside the window the one before opened.
+  const hard = Date.parse(motion.hard_deadline);
+  for (const t of [160, 260, 360, 460]) rooms.sendMessage(room, { sender: "m0", content: `still going ${t}` }, 1000, sec(t));
+  assert.equal(at(motion.windows.b), sec(460) + WIN, "still short of the deadline");
+  // A full window from 560 s would run past the ten-minute deadline, so it stops there.
+  rooms.sendMessage(room, { sender: "h0", content: "still here" }, 1000, sec(560));
+  assert.equal(at(motion.windows.b), hard, "capped at the hard deadline");
+  assert.equal(at(motion.hard_deadline), hard, "and the hard deadline itself never moves");
+  rooms.evaluate(room, motion.id, hard);
+  assert.equal(motion.status, "carried", "so a lively room still closes");
+  assert.equal(motion.outcome.how, "silence");
+});
+
+test("#25: an expired window stays expired, and a voter's own message moves nothing", () => {
+  const room = setup({ models: 1 });
+  const { motion } = rooms.fileMotion(room, { type: "close", proposer: "a", summary: "done" }, T0);
+  rooms.deliverMotions(room, "b", T0);
+  rooms.castVote(room, motion.id, { name: "c", vote: "yes" }, T0);
+  rooms.sendMessage(room, { sender: "m0", content: "late" }, 1000, T0 + WIN + 5000);
+  assert.equal(at(motion.windows.b), T0 + WIN, "b was already silent; not revived");
+  assert.equal(motion.extended, undefined);
+  rooms.castVote(room, motion.id, { name: "b", vote: "yes" }, T0 + 1000);
+  // c and b are voters; their talk would not extend anything even if they could send.
+  assert.equal(motion.status, "carried");
+});
+
+test("#25: a person speaking during the quiet window pushes it back", () => {
+  const room = advisers({ models: 0, humans: 1 });
+  const { motion } = rooms.fileMotion(room, { type: "close", proposer: "dev", summary: "done" }, T0);
+  rooms.sendMessage(room, { sender: "h0", content: "wait, I have a question" }, 1000, sec(100));
+  assert.equal(at(motion.quiet_until), sec(100) + WIN);
+  rooms.evaluate(room, motion.id, T0 + WIN);
+  assert.equal(motion.status, "open", "the original window has passed but the person spoke");
+});
+
+test("a wait or a hold carries the quiet window with every other clock", () => {
+  const room = advisers({ models: 0, humans: 1 });
+  const { motion } = rooms.fileMotion(room, { type: "close", proposer: "dev", summary: "done" }, T0);
+  rooms.waitRoom(room, { by: "h0", seconds: 300 }, sec(10));
+  assert.equal(at(motion.quiet_until), T0 + WIN + 300_000);
+  rooms.holdRoom(room, "h0", sec(20));
+  rooms.resumeRoom(room, "h0", sec(80));
+  assert.equal(at(motion.quiet_until), T0 + WIN + 300_000 + 60_000, "shifted by the held minute");
+});

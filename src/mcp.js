@@ -271,7 +271,12 @@ export function createMcp({ service, version, log }) {
         const r = await service.motion(principal, a.code, { type: a.type, reason: a.reason, summary: a.summary, name: me });
         const m = r.motion;
         const head = r.existing ? `Motion #${m.id} (${m.type}) is already open.` : `Filed motion #${m.id} (${m.type}).`;
-        const state = m.status === "open" ? `Waiting on: ${m.tally.pending.join(", ") || "nobody"}.` : `It ${m.status} at once (${m.outcome.how}).`;
+        // "Waiting on: nobody" would mislead while a quiet window runs: nobody votes,
+        // but the room can still speak or a person can veto before it carries.
+        const quiet = m.status === "open" && !m.tally.pending.length && m.quiet_until;
+        const state = quiet
+          ? `No one else votes; it carries at ${m.quiet_until} unless someone speaks first or a human vetoes.`
+          : m.status === "open" ? `Waiting on: ${m.tally.pending.join(", ") || "nobody"}.` : `It ${m.status} at once (${m.outcome.how}).`;
         const next = m.status === "open" ? "listen" : m.type === "close" && m.status === "carried" ? "leave" : "listen";
         return { text: `${head} ${state}\nnext: ${next}`, data: { ...r, next } };
       }

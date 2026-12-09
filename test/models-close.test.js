@@ -1,0 +1,169 @@
+// A room with one agent and its model advisers (#1): the models vote on the
+// agent's close through their endpoints, a model that cannot answer abstains,
+// and a reply already being written lands before the model votes.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+
+import { createApp } from "../src/server.js";
+import { loadConfig } from "../src/config.js";
+import { tmpDataDir } from "./helpers.js";
+
+/** A model endpoint whose answers, and whose speed, the test controls. */
+async function endpoint() {
+  const state = { closeVote: "yes", fail: false, replyDelayMs: 0, log: [] };
+  const server = http.createServer(async (req, res) => {
+    let raw = "";
+    for await (const c of req) raw += c;
+    const body = JSON.parse(raw);
+    const last = [...body.messages].reverse().find((m) => m.role === "user")?.content || "";
+    const isClose = /Should the meeting close now\?/.test(last);
+    state.log.push({ at: Date.now(), kind: isClose ? "vote" : "reply" });
+    if (state.fail) {
+      res.writeHead(500, { "content-type": "application/json" });
+      return res.end("{}");
+    }
+    if (!isClose && state.replyDelayMs) await new Promise((r) => setTimeout(r, state.replyDelayMs));
+    const content = isClose
+      ? state.closeVote === "no" ? "no\nMy point about retries has not been addressed." : "yes\nNothing left to add."
+      : "Here is my final point about retries.";
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content } }] }));
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  return { url: `http://127.0.0.1:${server.address().port}/v1`, state, close: () => new Promise((r) => server.close(r)) };
+}
+
+async function withRoom(body, { windowSeconds = 2 } = {}) {
+  const ep = await endpoint();
+  const dataDir = tmpDataDir();
+  fs.writeFileSync(path.join(dataDir, "config.json"), JSON.stringify({
+    limits: { rooms_open_per_creator: 100, messages_per_minute: 1000 },
+    clocks: { window_seconds: windowSeconds, hard_seconds: 60 },
+    profiles: { adv: { base_url: ep.url, model: "fake-adv", display_name: "Adviser", min_gap_ms: 0, timeout_ms: 5000 } },
+  }));
+  const config = loadConfig({ dataDir, port: 0 }, { USER: "tester" });
+  const app = createApp(config);
+  const { token } = app.auth.createToken("dev");
+  await app.start();
+  const api = async (method, p, payload) => {
+    const res = await fetch(config.publicOrigin + p, { method, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: payload ? JSON.stringify(payload) : undefined });
+    return { status: res.status, data: await res.json() };
+  };
+  const room = async (code) => (await api("GET", `/api/rooms/${code}`)).data.room;
+  const waitFor = async (pred, ms = 8000) => {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      if (await pred()) return true;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    return false;
+  };
+  try {
+    // One agent, the creator, and one model: the shape #1 was found in.
+    const code = (await api("POST", "/api/rooms", { title: "Advice", objective: "Decide the retry cap" })).data.room.code;
+    await api("POST", `/api/rooms/${code}/invite`, { kind: "model", profile: "adv" });
+    await body({ api, room, waitFor, code, ep, app });
+  } finally {
+    await app.stop();
+    await ep.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+}
+
+const fileClose = (api, code) => api("POST", `/api/rooms/${code}/motions`, { type: "close", summary: "Retries capped at three.", name: "dev" });
+
+test("an adviser votes on its agent's close, and agreement carries it", async () => {
+  await withRoom(async ({ api, room, waitFor, code }) => {
+    const filed = await fileClose(api, code);
+    assert.equal(filed.data.motion.status, "open", "it no longer carries at once");
+    assert.ok(filed.data.motion.eligible.includes("Adviser"));
+    assert.ok(await waitFor(async () => (await room(code)).status === "closed"), "it carried once the adviser agreed");
+    const m = (await room(code)).motions[0];
+    assert.equal(m.votes.Adviser, "yes");
+    assert.equal(m.outcome.how, "votes");
+  });
+});
+
+test("an adviser that objects keeps the meeting open", async () => {
+  await withRoom(async ({ api, room, waitFor, code, ep }) => {
+    ep.state.closeVote = "no";
+    await fileClose(api, code);
+    assert.ok(await waitFor(async () => (await room(code)).motions[0].status === "cancelled"));
+    const r = await room(code);
+    assert.equal(r.status, "open");
+    assert.match(r.messages.find((m) => /voted no/.test(m.content)).content, /retries has not been addressed/, "and the room sees why");
+  });
+});
+
+test("an adviser that cannot answer abstains, and the close carries by silence after one window", async () => {
+  await withRoom(async ({ api, room, waitFor, code, ep, app }) => {
+    ep.state.fail = true;
+    await fileClose(api, code);
+    assert.ok(await waitFor(() => ep.state.log.some((e) => e.kind === "vote")), "it tried");
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal((await room(code)).motions[0].votes.Adviser, undefined, "abstained rather than inventing a vote");
+    assert.equal((await room(code)).status, "open", "not closed early");
+    await new Promise((r) => setTimeout(r, 2100)); // the two-second window
+    await app.service.tick();
+    const m = (await room(code)).motions[0];
+    assert.equal(m.status, "carried");
+    assert.equal(m.outcome.how, "silence");
+    assert.deepEqual(m.outcome.tally.silent, ["Adviser"]);
+  });
+});
+
+test("a reply already being written lands before the adviser votes, so a close cannot swallow it", async () => {
+  await withRoom(async ({ api, room, waitFor, code, ep }) => {
+    // The issue's exact scene: the agent asks for a final word, then moves to close.
+    ep.state.replyDelayMs = 1200;
+    await api("POST", `/api/rooms/${code}/messages`, { sender: "dev", content: "Adviser, one final sentence please?" });
+    assert.ok(await waitFor(() => ep.state.log.some((e) => e.kind === "reply")), "the reply is in flight");
+    await fileClose(api, code);
+    assert.ok(await waitFor(async () => (await room(code)).status === "closed", 10_000));
+    const r = await room(code);
+    const reply = r.messages.find((m) => m.sender === "Adviser" && /final point/.test(m.content));
+    assert.ok(reply, "the final word made it into the transcript");
+    const vote = r.messages.find((m) => /Adviser voted yes/.test(m.content));
+    assert.ok(reply.id < vote.id, `the reply (#${reply.id}) came before the vote (#${vote.id})`);
+  }, { windowSeconds: 30 });
+});
+
+test("a reply slower than the vote window still lands, because a writing model is not counted silent", async () => {
+  // The case dubber ruck found: deep13's local model may take 240 s against a 120 s
+  // window. Here a one-second window and a reply that takes two and a half.
+  await withRoom(async ({ api, room, waitFor, code, ep, app }) => {
+    ep.state.replyDelayMs = 2500;
+    await api("POST", `/api/rooms/${code}/messages`, { sender: "dev", content: "Adviser, one final sentence please?" });
+    assert.ok(await waitFor(() => ep.state.log.some((e) => e.kind === "reply")), "the reply is in flight");
+    await fileClose(api, code);
+    // Past the one-second window, with the scheduler run: an unheld window would carry now.
+    await new Promise((r) => setTimeout(r, 1500));
+    await app.service.tick();
+    assert.equal((await room(code)).status, "open", "not closed while the adviser is still writing");
+    assert.ok(await waitFor(async () => (await room(code)).status === "closed", 10_000));
+    const r = await room(code);
+    const reply = r.messages.find((m) => m.sender === "Adviser" && /final point/.test(m.content));
+    assert.ok(reply, "the slow reply made it into the transcript");
+    assert.equal(r.motions[0].outcome.how, "votes", "and the adviser voted rather than being counted silent");
+  }, { windowSeconds: 1 });
+});
+
+test("extendVoterWindow holds only an unvoted voter, and never past the hard deadline", async () => {
+  const rooms = await import("../src/rooms.js");
+  const T0 = Date.parse("2026-09-20T12:00:00Z");
+  const room = rooms.createRoom({ title: "t", objective: "o", creator: { name: "dev", kind: "agent" } }, T0);
+  rooms.joinRoom(room, { name: "m0", kind: "model" }, T0);
+  rooms.joinRoom(room, { name: "m1", kind: "model" }, T0);
+  const { motion } = rooms.fileMotion(room, { type: "close", proposer: "dev", summary: "done" }, T0);
+  rooms.castVote(room, motion.id, { name: "m1", vote: "yes" }, T0);
+  const before = motion.windows.m1;
+  assert.equal(rooms.extendVoterWindow(room, "m0", 240_000, T0), true);
+  assert.equal(Date.parse(motion.windows.m0), T0 + 240_000);
+  assert.equal(rooms.extendVoterWindow(room, "m1", 240_000, T0), false, "a voter who has voted is left alone");
+  assert.equal(motion.windows.m1, before);
+  rooms.extendVoterWindow(room, "m0", 60 * 60_000, T0);
+  assert.equal(motion.windows.m0, motion.hard_deadline, "capped at the hard deadline");
+});
