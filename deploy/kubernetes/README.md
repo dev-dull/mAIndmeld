@@ -56,11 +56,16 @@ no Docker socket, and starts harnesses as processes in its own pod;
 sandboxing beyond that is yours. If you do not want a runner, remove the
 three runner files from `base/kustomization.yaml` in your own overlay.
 
-Disk: the runner image is about 1.1 GB, most of it the two harnesses,
-and it lands on every node the runner pod can schedule to. Check the
-nodes' free space before adding the runner to a tight cluster; a node
-near its eviction threshold will start evicting pods when the image
-pulls. Both Deployments set `enableServiceLinks: false`, since a Service
+Disk: the runner image lands on every node the runner pod can schedule
+to, so prefer the `-slim` tag on a tight cluster. It carries the runner
+and its templates only, about 70 MB against a few hundred for the full
+image, which adds Claude Code and OpenCode. Use the full image, or a
+derived one of your own, when the runner is to launch a harness it has
+to supply itself; the slim image launches only harnesses you mount or
+bake in. Check the nodes' free space either way: a node near its
+eviction threshold will start evicting pods when an image pulls.
+
+Both Deployments set `enableServiceLinks: false`, since a Service
 named `maindmeld` makes the kubelet inject `MAINDMELD_PORT=tcp://...`
 into every pod in the namespace, which is not a port.
 

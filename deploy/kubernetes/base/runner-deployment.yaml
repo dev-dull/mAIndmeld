@@ -29,6 +29,11 @@ spec:
       containers:
         - name: runner
           # Same release as the server; pin by digest as with the server image.
+          # The full image carries Claude Code and OpenCode. For a cluster
+          # tight on disk, pin <version>-slim instead: the runner and its
+          # templates only, about 70 MB, with no harness of its own. Only do
+          # that where the harnesses come from a mounted volume or a derived
+          # image, or every launch will fail to find its binary.
           image: ghcr.io/dev-dull/maindmeld-runner:0.6.1@sha256:7b1c951916d5c57a0823cf8654a789dabe7bf7f5e9f02f8009344022cb4db087
           imagePullPolicy: IfNotPresent
           env:
