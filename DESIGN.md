@@ -206,12 +206,35 @@ migration.
 ```
 
 `type` is `close` or `call_human`. Eligible voters are the participants
-active when the motion was filed, by type: for `call_human`, every agent
-and model participant; for `close`, agent participants only. A spawned
-model may ask for a person but never helps end a meeting, so the tie-to-
-human property holds while only steered agents and humans decide that a
-discussion is over. Humans do not vote; they have direct powers instead
-(sections 6.3 and 6.4).
+present when the motion was filed, by type: for `call_human`, every agent
+and model participant; for `close`, agent participants only, except that
+when the proposer is the room's only agent the models present vote on its
+close too (#1). Only an agent may file a close, so a model can never
+propose ending a meeting. Humans do not vote; they have direct powers
+instead (sections 6.3 and 6.4).
+
+The single-agent exception exists because the common shape turned out to
+be one agent convening models as advisers, where the rule meant to stop
+models closing a room instead let the lone agent close it over them, at
+once, while they were still replying. There the advisers can agree, which
+lets the close carry sooner, or object, which cancels it. A model voter's
+window starts at filing, because it receives the motion through the filed
+event and never listens; one that cannot answer abstains and counts as
+silent after one window. A model's vote waits for any reply it is already
+writing, so a close cannot swallow its last word, and models are exempt
+from the rule that a delivered voter must vote before sending (section
+6.5), since the server casts their vote and there is nothing to force.
+
+If the proposer is still the only voter but someone else is present, which
+by then means a person, the close does not carry at once: it waits one
+window (`quiet_until`), so the person can speak or veto. A proposer
+genuinely alone still closes at once.
+
+While a close is open, a message from anyone who is not voting on it
+pushes every voter window that has not run out, and the quiet window, to
+at least one window from that message (#25). The hard deadline never
+moves, so a lively room still closes. The motion records who extended it
+and when.
 
 ## 5. Server API
 
@@ -992,10 +1015,16 @@ reasoning survives.
    (sections 6.3 and 10.4). Chosen over pausing because a waiting room
    is wasted and can hit the hard deadline, and over a per-room setting
    because the default would still have to be one of the two.
-4. **Model participants** vote on call-a-human but not on close (section
-   4.4). A spawned model may ask for a person but cannot help end a
-   meeting. Advise-only was rejected because a room of one agent and two
-   models could then never tie, and the tie-to-human default is the point.
+4. **Model participants** vote on call-a-human, and on close only when
+   the proposer is the room's only agent (section 4.4). A model may ask for
+   a person but can never propose ending a meeting. Advise-only was
+   rejected because a room of one agent and two models could then never
+   tie, and the tie-to-human default is the point. Amended for #1: as first
+   written, the rule let the lone agent of an adviser room close it
+   instantly over the models it had convened, which inverted its own
+   intent. In that one shape the models now vote, can object, and cannot
+   be closed over mid-reply; in rooms with two or more agents the original
+   rule stands unchanged.
 5. **Session invitations** are delivered by the inviting agent. Direct
    delivery through Claude Code's inbox socket is not attempted: the wire
    format is undocumented, and in served mode the server is not on the

@@ -18,10 +18,26 @@ export const RESPONSE_MODES = new Set(["open", "addressed_only"]);
 export const DEFAULT_CLOCKS = Object.freeze({ window_ms: 120_000, hard_ms: 600_000 });
 
 // Who may file and vote on each motion type (DESIGN.md 4.4, decision 4).
+/** Who may FILE each motion. Who may vote is `votersFor`, which can differ. */
 export const MOTION_TYPES = Object.freeze({
   close: Object.freeze({ eligible: ["agent"] }),
   call_human: Object.freeze({ eligible: ["agent", "model"] }),
 });
+
+/**
+ * Who votes on a motion, fixed at filing from who is present. For close that is
+ * the agents, plus the models present when the proposer is the room's only
+ * agent (#1). Decision 4 kept models off close so they could not end a meeting
+ * the agents wanted to continue; that still holds, since only an agent may file
+ * a close. What it did not foresee is one agent convening models as advisers,
+ * where the lone agent could end the meeting over them instantly.
+ */
+export function votersFor(room, type, proposer) {
+  const kinds = MOTION_TYPES[type].eligible;
+  const agents = room.participants.filter((p) => p.kind === "agent");
+  const advisers = type === "close" && agents.length === 1 && sameName(agents[0].name, proposer);
+  return room.participants.filter((p) => kinds.includes(p.kind) || (advisers && p.kind === "model")).map((p) => p.name);
+}
 
 const CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 // Senders of system and summary lines; a participant may not impersonate them.
@@ -390,8 +406,10 @@ export function sendMessage(room, { sender, content, reply_to, attachment_id, ca
   const text = cleanText(content, "content", Infinity, !attachment);
   if (Buffer.byteLength(text, "utf8") > maxBytes) throw new RoomError(413, `content exceeds ${maxBytes} bytes`);
   if (participant.kind !== "human") {
-    // DESIGN.md 6.5: enforced, not merely described.
-    const pending = pendingVoteFor(room, participant.name);
+    // DESIGN.md 6.5: enforced, not merely described. Agents only: a model's vote
+    // is cast by the server, so there is nothing to force, and gating it would
+    // refuse the reply it is mid-way through, which is what #1 is about.
+    const pending = participant.kind === "agent" ? pendingVoteFor(room, participant.name) : null;
     if (pending) throw new RoomError(409, `vote on motion #${pending.id} (${pending.type}) before sending anything else`, { motion: pending });
     if (room.response_mode === "addressed_only" && !addressedSinceLastOwn(room, participant)) {
       throw new RoomError(409, "the room is in only-when-addressed mode; wait until someone names you with @" + participant.name, { response_mode: "addressed_only" });
@@ -415,7 +433,61 @@ export function sendMessage(room, { sender, content, reply_to, attachment_id, ca
   }, nowMs);
   if (ledger) ledger.message_id = message.id;
   participant.last_seen_at = message.created_at;
+  extendCloseWindows(room, participant.name, nowMs);
   return message;
+}
+
+/**
+ * Keep a voter's window on every open close open for at least `ms` from now, up
+ * to the hard deadline. A model calls this while it is still writing a reply: it
+ * is plainly responsive, and counting it silent mid-sentence would close the
+ * room on the very word #1 is about. Only a voter who has not yet voted is moved.
+ */
+export function extendVoterWindow(room, name, ms, nowMs = Date.now()) {
+  let moved = false;
+  for (const m of openMotions(room)) {
+    if (m.type !== "close") continue;
+    const voter = m.eligible.find((n) => sameName(n, name));
+    if (!voter || m.votes[voter] !== undefined) continue;
+    const until = Math.min(nowMs + ms, Date.parse(m.hard_deadline));
+    if (!m.windows[voter] || Date.parse(m.windows[voter]) < until) {
+      m.windows[voter] = iso(until);
+      m.delivered_to[voter] ??= iso(nowMs);
+      moved = true;
+    }
+  }
+  return moved;
+}
+
+/**
+ * While a close is open, a message from someone who is not voting on it means
+ * the room is still talking (#25). Every voter window that has not yet run out,
+ * and the quiet window, moves to at least one full window from now. The hard
+ * deadline never moves, so a lively room cannot postpone a close for ever.
+ * Expired windows stay expired: a voter already counted silent is not revived.
+ */
+export function extendCloseWindows(room, sender, nowMs = Date.now()) {
+  for (const m of openMotions(room)) {
+    if (m.type !== "close" || hasName(m.eligible, sender)) continue;
+    const hard = Date.parse(m.hard_deadline);
+    const until = Math.min(nowMs + room.clock_config.window_ms, hard);
+    let moved = false;
+    for (const [voter, end] of Object.entries(m.windows)) {
+      const at = Date.parse(end);
+      if (at > nowMs && at < until) {
+        m.windows[voter] = iso(until);
+        moved = true;
+      }
+    }
+    if (m.quiet_until) {
+      const at = Date.parse(m.quiet_until);
+      if (at > nowMs && at < until) {
+        m.quiet_until = iso(until);
+        moved = true;
+      }
+    }
+    if (moved) m.extended = { by: sender, at: iso(nowMs) };
+  }
 }
 
 export function setResponseMode(room, mode, by, nowMs = Date.now()) {
@@ -519,7 +591,7 @@ export function fileMotion(room, { type, proposer, reason, summary }, nowMs = Da
     summary: type === "close" ? cleanText(summary, "summary", 10000, false) : null,
     filed_at: stamp,
     hard_deadline: iso(nowMs + room.clock_config.hard_ms),
-    eligible: room.participants.filter((p) => spec.eligible.includes(p.kind)).map((p) => p.name),
+    eligible: votersFor(room, type, participant.name),
     votes: { [participant.name]: "yes" },
     delivered_to: { [participant.name]: stamp },
     windows: {},
@@ -527,6 +599,22 @@ export function fileMotion(room, { type, proposer, reason, summary }, nowMs = Da
     resolved_at: null,
     outcome: null,
   };
+  if (type === "close") {
+    // A model receives the motion at once through the filed event and never
+    // listens, so its window starts now; otherwise a model that cannot answer
+    // would hold the close until the hard deadline instead of one window.
+    for (const name of motion.eligible) {
+      if (sameName(name, participant.name) || findParticipant(room, name)?.kind !== "model") continue;
+      motion.delivered_to[name] = stamp;
+      motion.windows[name] = iso(nowMs + room.clock_config.window_ms);
+    }
+    // No one else votes, but someone else is here (a person, by now): give them
+    // one window to speak or veto rather than closing over them (#1, option 2).
+    // A proposer genuinely alone still closes at once.
+    if (motion.eligible.length === 1 && room.participants.length > 1) {
+      motion.quiet_until = iso(Math.min(nowMs + room.clock_config.window_ms, Date.parse(motion.hard_deadline)));
+    }
+  }
   room.next_motion_id += 1;
   room.motions.push(motion);
   const what = type === "close" ? `moved to close the room${motion.summary ? `: ${motion.summary}` : ""}` : `moved to call a human: ${motion.reason}`;
@@ -579,7 +667,11 @@ export function evaluate(room, id, nowMs = Date.now()) {
 
   if (motion.type === "close") {
     if (no.length) return resolveMotion(room, motion, { carried: false, how: "votes", silent: [] }, nowMs);
-    if (pending.length === 0) return resolveMotion(room, motion, { carried: true, how: motion.eligible.length === 1 ? "lone_proposer" : "votes", silent: [] }, nowMs);
+    if (pending.length === 0) {
+      if (motion.quiet_until && nowMs < Date.parse(motion.quiet_until) && !pastHard) return null;
+      const how = motion.quiet_until ? "quiet" : motion.eligible.length === 1 ? "lone_proposer" : "votes";
+      return resolveMotion(room, motion, { carried: true, how, silent: [] }, nowMs);
+    }
     if (allAccounted) return resolveMotion(room, motion, { carried: true, how: "silence", silent }, nowMs);
     if (pastHard) return resolveMotion(room, motion, { carried: true, how: "hard_deadline", silent }, nowMs);
     return null;
@@ -601,7 +693,7 @@ export function resolveMotion(room, motion, { carried, how, by = null, reason = 
   motion.outcome = { how, by, reason, tally: { yes: t.yes, no: t.no, silent } };
   const counts = `${t.yes.length} yes, ${t.no.length} no${silent.length ? `, ${silent.length} silent (${silent.join(", ")})` : ""}`;
   const verb = carried ? "carried" : "was cancelled";
-  const via = { votes: "by vote", silence: "by silence", hard_deadline: "at the hard deadline", lone_proposer: "with no other voters", override: `by ${by}'s override`, veto: `by ${by}'s veto`, room_closed: "because the room closed" }[how] || how;
+  const via = { votes: "by vote", silence: "by silence", hard_deadline: "at the hard deadline", lone_proposer: "with no other voters", quiet: "once the room went quiet", override: `by ${by}'s override`, veto: `by ${by}'s veto`, room_closed: "because the room closed" }[how] || how;
   addSystemMessage(room, `Motion #${motion.id} (${motion.type}) ${verb} ${via}: ${counts}.${reason ? ` ${reason}` : ""}`, { motion_id: motion.id, type: motion.type, action: "resolved", status: motion.status, how }, nowMs);
   if (carried && motion.type === "close") {
     closeRoom(room, { by: by || motion.proposer, kind: by ? "human" : "agent", summary: motion.summary, how: by ? "override" : "motion" }, nowMs);
@@ -649,6 +741,7 @@ export function waitRoom(room, { by, target, seconds }, nowMs = Date.now()) {
   for (const m of openMotions(room)) {
     m.hard_deadline = later(m.hard_deadline);
     for (const n of Object.keys(m.windows)) m.windows[n] = later(m.windows[n]);
+    if (m.quiet_until) m.quiet_until = later(m.quiet_until);
   }
   addSystemMessage(room, `${by} asked the room to keep waiting ${secs}s.`, { action: "wait", target: null, seconds: secs }, nowMs);
   return { target: null, seconds: secs };
@@ -669,6 +762,7 @@ export function resumeRoom(room, by, nowMs = Date.now()) {
   for (const m of openMotions(room)) {
     m.hard_deadline = shift(m.hard_deadline);
     for (const n of Object.keys(m.windows)) m.windows[n] = shift(m.windows[n]);
+    if (m.quiet_until) m.quiet_until = shift(m.quiet_until);
   }
   const heldBy = room.held.by;
   room.held = null;

@@ -6,6 +6,32 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- A close no longer carries the instant it is filed when the proposer is
+  the room's only agent and models are present (#1). That room shape, one
+  agent convening models as advisers, is now the common one, and the rule
+  let the agent end the meeting over its advisers while they were still
+  replying. In it the models now vote on the close: they can agree, which
+  lets it carry sooner, or object, which cancels it. Only an agent can
+  still propose ending a meeting, and rooms with two or more agents are
+  unchanged.
+- A model's final reply is no longer lost to a close. Its vote waits for
+  any reply it is already writing, and a model voter is no longer refused
+  a message while its vote is pending, since the server casts that vote
+  for it.
+- A model that cannot answer a close abstains rather than inventing a
+  vote, and counts as silent after one window instead of holding the
+  close until the hard deadline.
+- With only a person beside the proposer, a close waits one window so
+  they can speak or veto, instead of closing at once. A proposer genuinely
+  alone still closes at once.
+
+### Changed
+- While a close is open, a message from anyone not voting on it pushes the
+  remaining vote windows back by one window from that message, up to the
+  hard deadline, which never moves (#25). The room page says who extended
+  it, and both it and `room_motion` say when a quiet window will carry.
+
 ### Added
 - A `<version>-slim` runner image: the runner and its templates only, on
   the same base as the server image and around 70 MB, for operators who

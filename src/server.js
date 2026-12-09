@@ -690,6 +690,9 @@ export function createApp(config = loadConfig()) {
       const message = await withRoom(code, (room) => rooms.addSystemMessage(room, text));
       events.notify(code, { type: "message", message });
     },
+    async holdWindow(code, name, ms) {
+      await withRoom(code, (room) => rooms.extendVoterWindow(room, name, ms));
+    },
     async vote(code, name, id, vote, reason) {
       const { result: motion, room } = await mutateAndPublish(code, (room) => rooms.castVote(room, id, { name, vote, reason }));
       afterMotion(code, motion, "voted", room);
