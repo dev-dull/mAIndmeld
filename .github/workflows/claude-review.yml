@@ -1,0 +1,67 @@
+# Claude reviews a pull request and posts its findings as inline comments.
+#
+# Two things have to be done by a person before this does anything:
+#   1. Install the Claude GitHub App on this repository (needs repo admin):
+#      https://github.com/apps/claude
+#   2. Add a repository secret named ANTHROPIC_API_KEY.
+# Without the secret the job says so in the run summary and stops, rather
+# than failing every pull request with a red check.
+name: claude-review
+
+on:
+  pull_request:
+    types: [opened, synchronize, ready_for_review, reopened]
+
+# Nothing by default; the job asks for exactly what it needs.
+permissions: {}
+
+# A new push supersedes the review of the push before it.
+concurrency:
+  group: claude-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    # Drafts are not ready to read, and a fork's pull request gets no secrets
+    # on a public repository, so the run would only fail. Leave this alone:
+    # pull_request_target and workflow_run would hand base-repo secrets to
+    # code from the fork.
+    if: >-
+      github.event.pull_request.draft == false
+      && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      id-token: write
+    steps:
+      - name: Is the review configured?
+        id: key
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "No ANTHROPIC_API_KEY secret is set, so there is no review to run." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v7
+        if: steps.key.outputs.configured == 'true'
+        with:
+          fetch-depth: 1
+
+      # Pinned by commit rather than the moving v1 tag: this is a third-party
+      # action that receives an API key, and the repository pins what it runs
+      # elsewhere too. Dependabot keeps the pin current.
+      - uses: anthropics/claude-code-action@74da8f1782ddf3949a4eb4625ff24645878bae2d # v1.0.296
+        if: steps.key.outputs.configured == 'true'
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          plugin_marketplaces: "https://github.com/anthropics/claude-plugins-official.git"
+          plugins: "code-review@claude-plugins-official"
+          prompt: "/code-review:code-review --comment ${{ github.repository }}/pull/${{ github.event.pull_request.number }}"
+          claude_args: '--max-turns 20 --allowedTools "mcp__github_inline_comment__create_inline_comment"'
