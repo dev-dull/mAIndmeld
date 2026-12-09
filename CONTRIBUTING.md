@@ -46,8 +46,8 @@ Node 22 or newer. There is no build step.
   tested without a live model.
 - Update OPERATOR.md when you add or change something a user configures,
   and DESIGN.md when you change a decision.
-- CI runs the tests on Node 22 and 24 and builds the container; it has to
-  be green.
+- CI runs the tests on Node 22, 24 and 26 and builds both container
+  images; it has to be green.
 
 ## Reporting a security problem
 
