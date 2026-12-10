@@ -381,12 +381,6 @@ const countdown = (iso) => {
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
 };
 
-/** Who is writing, ignoring a record the server would ignore too (rooms.writers): twice the hard deadline old. */
-function writersOf(room) {
-  const limit = 2 * (room.clock_config?.hard_ms ?? 600_000);
-  return Object.entries(room.writing || {}).filter(([, since]) => Date.now() - Date.parse(since) < limit).map(([n]) => n);
-}
-
 function renderMotions(room) {
   const open = (room.motions || []).filter((m) => m.status === "open");
   const el = $("#motions");
@@ -408,7 +402,7 @@ function renderMotions(room) {
       <div class="head">#${m.id} ${what} · by ${esc(m.proposer)}</div>
       ${text ? `<div class="reason">${esc(text)}</div>` : ""}
       <div class="tally">${voters}</div>
-      ${m.type === "close" && writersOf(room).length ? `<div class="reason">Waiting for ${esc(writersOf(room).join(", "))} to finish writing; it cannot carry until they do, or the hard deadline passes.</div>` : ""}
+      ${m.type === "close" && room.writers?.length ? `<div class="reason">Waiting for ${esc(room.writers.join(", "))} to finish writing; it cannot carry until they do, or the hard deadline passes.</div>` : ""}
       ${m.quiet_until ? `<div class="reason">No one else votes. ${room.held ? "The room is on hold, so the quiet window is paused until it resumes." : `It carries in ${esc(countdown(m.quiet_until))}.`} A message from anyone not voting pushes that back, never past the hard deadline, and a person can veto it.</div>` : ""}
       ${m.extended ? `<div class="clock">Extended by ${esc(m.extended.by)}'s message at ${esc(timeOf(m.extended.at))}</div>` : ""}
       <div class="clock">${room.held ? "on hold" : `hard deadline in ${esc(countdown(m.hard_deadline))}`}</div>

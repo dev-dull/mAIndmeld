@@ -13,7 +13,10 @@ follow [Semantic Versioning](https://semver.org/).
   where only agents vote, could still be cut off. The room now records who
   is writing, and every carrying path waits for them, up to the hard
   deadline; a "no", or a person carrying or vetoing, does not wait. The room
-  page, `room_motion` and `room_vote` say whom a close is waiting for.
+  page, `room_motion` and `room_vote` say whom a close is waiting for. Two
+  limits remain: a reply whose start cannot be saved after three tries goes
+  ahead unprotected, and a writing record older than twice the hard deadline
+  is no longer trusted, so hold the room for a reply slower than that.
 - A failed scheduler pass no longer drops a room's open motions from the
   schedule until restart. It is retried on the next pass, and dropped only
   if the room is gone or five passes in a row fail.

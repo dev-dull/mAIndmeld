@@ -481,13 +481,14 @@ export class ModelParticipant {
   async markWriting(on) {
     for (let attempt = 1; attempt <= 3; attempt += 1) {
       try {
-        await this.hooks.writing?.(this.code, this.name, on);
-        return;
+        // The hook answers false when the room is no longer open.
+        return (await this.hooks.writing?.(this.code, this.name, on)) !== false;
       } catch (error) {
         this.hooks.log(`model ${this.name} in ${this.code}: could not record ${on ? "the start" : "the end"} of a reply (attempt ${attempt} of 3): ${error.message}`);
         if (attempt < 3) await new Promise((r) => setTimeout(r, 500));
       }
     }
+    return true; // unrecorded, but the reply goes ahead; see above
   }
 
   /**
@@ -608,8 +609,13 @@ export class ModelParticipant {
     // Cleared before the mark, so a message arriving while it saves is kept.
     this.pendingAgain = false;
     // Tell the room a reply is under way, so a close waits for it (#78). A
-    // failure to record it must not stop the reply itself.
-    await this.markWriting(true);
+    // failure to record it must not stop the reply itself, but a room that
+    // closed meanwhile must: there is nothing to reply to, and the request
+    // would send the room's context to the endpoint for nothing.
+    if (!(await this.markWriting(true))) {
+      this.busy = false;
+      return this.stop();
+    }
     try {
       const { text, ms } = await this.completeWithinLimit(room);
       this.latencies.push(ms);
