@@ -403,7 +403,7 @@ function renderMotions(room) {
       ${text ? `<div class="reason">${esc(text)}</div>` : ""}
       <div class="tally">${voters}</div>
       ${m.type === "close" && room.writers?.length ? `<div class="reason">Waiting for ${esc(room.writers.join(", "))} to finish writing; it cannot carry until they do, or the hard deadline passes.</div>` : ""}
-      ${m.quiet_until ? `<div class="reason">No one else votes. ${room.held ? "The room is on hold, so the quiet window is paused until it resumes." : `It carries in ${esc(countdown(m.quiet_until))}.`} A message from anyone not voting pushes that back, never past the hard deadline, and a person can veto it.</div>` : ""}
+      ${m.quiet_until ? `<div class="reason">No one else votes. ${room.held ? "The room is on hold, so the quiet window is paused until it resumes." : room.writers?.length && Date.parse(m.quiet_until) <= Date.now() ? "Its quiet window has passed; it carries once the writing above finishes." : `It carries in ${esc(countdown(m.quiet_until))}.`} A message from anyone not voting pushes that back, never past the hard deadline, and a person can veto it.</div>` : ""}
       ${m.extended ? `<div class="clock">Extended by ${esc(m.extended.by)}'s message at ${esc(timeOf(m.extended.at))}</div>` : ""}
       <div class="clock">${room.held ? "on hold" : `hard deadline in ${esc(countdown(m.hard_deadline))}`}</div>
       <div class="buttons">
@@ -648,11 +648,14 @@ async function renderHarnesses(room) {
 }
 
 async function loadRoom(code) {
-  // Responses can arrive out of order (a slow poll after a fresh event refresh);
-  // only the latest request may update the page.
+  // Responses can arrive out of order (a slow poll after a fresh event refresh).
+  // Apply one only if it is newer than the last applied, so a stale response
+  // never overwrites a fresher one, yet a newer request that fails does not
+  // throw away a good older one.
   const seq = (state.loadSeq = (state.loadSeq || 0) + 1);
   const { room, invitation } = await api("GET", `/api/rooms/${code}`);
-  if (seq !== state.loadSeq) return;
+  if (seq < (state.appliedSeq || 0)) return;
+  state.appliedSeq = seq;
   // Follow new messages only if the reader was already at the bottom; a reader
   // scrolled back through the transcript keeps their place across refreshes.
   const t = $("#transcript");
