@@ -18,6 +18,10 @@ reviews:
   auto_review:
     enabled: true
     drafts: false
+    # By default only pull requests into the default branch are reviewed. This
+    # repository stacks pull requests on feature branches, so review them all.
+    base_branches:
+      - ".*"
 
   # Never approve. In this project a model proposes and a person decides, and
   # that includes merging; a bot approval would be a model deciding.
