@@ -208,3 +208,66 @@ test("a reply that outlives one request timeout, by waiting out a rate limit, st
     assert.ok(vote && reply.id < vote.id, "and landed before the vote");
   }, { windowSeconds: 1 });
 });
+
+test("a person moving the hard deadline keeps a writing model waiting past the old one", async () => {
+  // CodeRabbit's case: the wait read the deadline once, at filing. A person's
+  // "keep waiting" moves it later, but the model would still stop at the old
+  // one and vote while its reply was unfinished.
+  const { ModelParticipant } = await import("../src/models.js");
+  const start = Date.now();
+  const iso = (ms) => new Date(ms).toISOString();
+  const motion = {
+    id: 1, type: "close", status: "open", proposer: "dev", summary: "done",
+    eligible: ["dev", "M"], votes: { dev: "yes" }, windows: { M: iso(start + 1000) }, hard_deadline: iso(start + 1500),
+  };
+  const room = { code: "MM-TEST", status: "open", clock_config: { window_ms: 1000 }, messages: [], motions: [motion] };
+  const held = [];
+  let votedAt = null;
+  const mp = new ModelParticipant({
+    code: "MM-TEST", name: "M", profileKey: "p",
+    profile: { baseUrl: "http://127.0.0.1:1/v1", model: "m", timeoutMs: 1000 },
+    hooks: {
+      loadRoom: () => room,
+      log: () => {},
+      holdWindow: async (_c, _n, ms) => {
+        const until = Math.min(Date.now() + ms, Date.parse(motion.hard_deadline));
+        motion.windows.M = iso(until);
+        held.push(Date.now() - start);
+      },
+      vote: async () => { votedAt = Date.now() - start; },
+    },
+  });
+  mp.client = { complete: async () => ({ text: "yes\nNothing to add.", ms: 1 }) };
+  mp.busy = true;
+  // The event that triggers the vote carries a copy of the motion (motionView),
+  // never the stored object, so a later change reaches the model only if it
+  // re-reads the room. Pass a copy here too, or the test cannot tell the two apart.
+  const voting = mp.voteOnClose({ ...motion });
+  await new Promise((r) => setTimeout(r, 200));
+  motion.hard_deadline = iso(start + 10_000); // a person asked everyone to keep waiting
+  await new Promise((r) => setTimeout(r, 2300)); // well past the original 1.5 s deadline
+  assert.equal(votedAt, null, "still waiting: the reply has not landed");
+  const busyClearedAt = Date.now() - start;
+  mp.busy = false;
+  await voting;
+  assert.ok(votedAt >= busyClearedAt, `voted at ${votedAt} ms, only after the reply settled at ${busyClearedAt} ms`);
+  assert.ok(held.length >= 2, "and it kept its stored window topped up while it waited");
+});
+
+test("a close's clocks moving is published, so the room page does not count down to a stale deadline", async () => {
+  await withRoom(async ({ api, waitFor, code, ep, app }) => {
+    ep.state.fail = true; // the adviser abstains, so its window stays open to be moved
+    await api("POST", `/api/rooms/${code}/join`, { name: "Pat", kind: "human" });
+    const updates = [];
+    const off = app.events.on(code, (e) => { if (e.type === "motion" && e.action === "updated") updates.push(e.motion); });
+    try {
+      await fileClose(api, code);
+      assert.ok(await waitFor(() => ep.state.log.some((e) => e.kind === "vote")), "the adviser was asked and abstained");
+      await new Promise((r) => setTimeout(r, 1500));
+      await api("POST", `/api/rooms/${code}/messages`, { sender: "Pat", content: "Before you close, one question." });
+      assert.ok(await waitFor(() => updates.some((m) => m.extended?.by === "Pat")), "the extension was published as a motion update");
+    } finally {
+      off?.();
+    }
+  }, { windowSeconds: 30 });
+});
