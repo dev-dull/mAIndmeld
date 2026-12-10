@@ -570,3 +570,11 @@ test("#78: a model named __proto__ is recorded like any other", () => {
   assert.equal(rooms.setWriting(room, "__proto__", false, T0), true);
   assert.deepEqual(rooms.writers(room, T0), []);
 });
+
+test("#78: refreshing a stale record counts as a change, so the page is told; the view takes a clock", () => {
+  const room = setup({ models: 1 });
+  rooms.setWriting(room, "m0", true, T0);
+  assert.equal(rooms.setWriting(room, "m0", true, T0 + 1000), true, "a new stamp is a change");
+  const { motion } = rooms.fileMotion(room, { type: "close", proposer: "a", summary: "done" }, T0 + 2000);
+  assert.deepEqual(rooms.motionView(motion, null, room, T0 + 3000).writing, ["m0"], "judged by the clock given");
+});

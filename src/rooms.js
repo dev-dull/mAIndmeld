@@ -694,8 +694,11 @@ export function setWriting(room, name, writing, nowMs = Date.now()) {
     // either way, or the stale guard could age out a reply that is running.
     // Define the property rather than assign it: a name like "__proto__"
     // would otherwise hit the prototype setter and record nothing.
+    const before = key ? room.writing[key] : undefined;
     Object.defineProperty(room.writing, key ?? name, { value: iso(nowMs), enumerable: true, writable: true, configurable: true });
-    return !key;
+    // A refreshed stamp is a change too: it can revive a record the stale guard
+    // was ignoring, and the room page needs to hear of it.
+    return before !== room.writing[key ?? name];
   }
   if (!key) return false;
   delete room.writing[key];
@@ -860,12 +863,12 @@ export function messagesAfter(room, after) {
 }
 
 /** A motion as a voter sees it. */
-export function motionView(motion, name, room = null) {
+export function motionView(motion, name, room = null, nowMs = Date.now()) {
   const t = tally(motion);
   return {
     ...motion,
     // Who an open close is waiting on to finish a reply (#78), when the room is known.
-    ...(room && motion.type === "close" && motion.status === "open" ? { writing: writers(room) } : {}),
+    ...(room && motion.type === "close" && motion.status === "open" ? { writing: writers(room, nowMs) } : {}),
     tally: { yes: t.yes.length, no: t.no.length, pending: t.pending },
     your_vote: name ? motion.votes[motion.eligible.find((n) => sameName(n, name))] ?? null : null,
     delivered: name ? motion.delivered_to[motion.eligible.find((n) => sameName(n, name)) ?? name] !== undefined : null,

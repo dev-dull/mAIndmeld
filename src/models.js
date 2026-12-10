@@ -557,7 +557,13 @@ export class ModelParticipant {
   }
 
   async reply() {
-    if (this.stopped || this.busy) return;
+    if (this.stopped) return;
+    // A trigger that arrives while a reply is still finishing, a retry timer
+    // included, is kept for afterwards rather than dropped.
+    if (this.busy) {
+      this.pendingAgain = true;
+      return;
+    }
     if (Date.now() < this.pausedUntil && !(this.suspendedUntil > Date.now())) return;
     const room = this.hooks.loadRoom(this.code);
     if (!room || room.status !== "open") return this.stop();
@@ -599,10 +605,11 @@ export class ModelParticipant {
     }
     this.busy = true;
     this.repliesStarted = (this.repliesStarted ?? 0) + 1;
+    // Cleared before the mark, so a message arriving while it saves is kept.
+    this.pendingAgain = false;
     // Tell the room a reply is under way, so a close waits for it (#78). A
     // failure to record it must not stop the reply itself.
     await this.markWriting(true);
-    this.pendingAgain = false;
     try {
       const { text, ms } = await this.completeWithinLimit(room);
       this.latencies.push(ms);
@@ -644,8 +651,10 @@ export class ModelParticipant {
         await this.hooks.system(this.code, `${this.name} is unavailable (${error.message}); pausing for ${Math.round(pause / 60000)} min.`);
       }
     } finally {
-      this.busy = false;
+      // Record the finish while still busy, so no later reply can start, stamp
+      // the record, and then have this finish delete it from under it.
       await this.markWriting(false);
+      this.busy = false;
       if (this.pendingAgain && !this.stopped) this.schedule();
     }
   }
