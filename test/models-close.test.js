@@ -720,3 +720,18 @@ test("#78: a room switched to addressed-only during registration is re-checked b
   assert.equal(s.mp.stopped, false, "not the end of the model, just this turn");
   assert.equal(s.mp.busy, false);
 });
+
+test("#78: an @mention that arrives while a rejected turn is registering still gets its reply", async () => {
+  let scheduled = 0;
+  const s = await replyingAdviser(async (_c, _n, on) => {
+    if (on) {
+      s.mp.hooks.loadRoom().response_mode = "addressed_only"; // this turn is no longer wanted
+      s.mp.pendingAgain = true; // but an @mention arrived meanwhile
+    }
+    return true;
+  });
+  s.mp.schedule = () => { scheduled += 1; };
+  await s.mp.reply();
+  assert.equal(s.calls.complete, 0);
+  assert.equal(scheduled, 1, "the mention is followed up");
+});
