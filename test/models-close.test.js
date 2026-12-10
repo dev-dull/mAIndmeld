@@ -423,3 +423,38 @@ test("a reply starting during the ballot request renews the window; a quiet abst
   await quiet.mp.voteOnClose({ ...quiet.motion });
   assert.equal(holds, 0, "an abstaining model with no reply in progress lets its window run out on time");
 });
+
+test("a failed ballot still protects a reply that started during it, and a failing renewal never escapes the timer", async () => {
+  // CodeRabbit's seventh pass: the abstention stopped renewal with a reply still
+  // in progress, and a renewal error inside the timer was an unhandled rejection.
+  const iso = (ms) => new Date(ms).toISOString();
+  let holds = 0;
+  let clearedAt = null;
+  const { mp, motion, calls } = await stubAdviser({
+    holdWindow: async () => {
+      holds += 1;
+      if (holds === 1) throw new Error("disk full"); // first renewal, from the timer, fails
+      motion.windows.M = iso(Date.now() + 60_000);
+    },
+    complete: async (model) => {
+      model.busy = true;
+      model.repliesStarted = (model.repliesStarted ?? 0) + 1;
+      setTimeout(() => { clearedAt = Date.now(); model.busy = false; }, 2500);
+      await new Promise((r) => setTimeout(r, 800));
+      throw new Error("endpoint down");
+    },
+  });
+  const unhandled = [];
+  const onUnhandled = (e) => unhandled.push(e);
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    motion.windows.M = iso(Date.now() + 1000);
+    await mp.voteOnClose({ ...motion });
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+  assert.deepEqual(unhandled, [], "the failing renewal was caught");
+  assert.ok(clearedAt !== null && Date.now() >= clearedAt, "the worker stayed until the reply landed");
+  assert.ok(holds >= 2, "and kept renewing after the ballot failed");
+  assert.deepEqual(calls.votes, [], "still an abstention");
+});
