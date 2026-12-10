@@ -417,7 +417,12 @@ export class ModelParticipant {
       // Cover the ballot request itself: a reply that starts while it is in
       // flight must not be counted silent. Renew only if one does, so an
       // abstention still lets the window run out on time.
-      const guard = setInterval(() => { if (this.busy) void this.renewIfLapsing(motion); }, 500);
+      // A timer callback has no caller to reject to: an uncaught failure here
+      // would be an unhandled rejection, which ends the process. Log it instead.
+      const guard = setInterval(() => {
+        if (!this.busy) return;
+        this.renewIfLapsing(motion).catch((error) => this.hooks.log(`model ${this.name} in ${this.code}: could not renew its window on close #${motion.id}: ${error.message}`));
+      }, 500);
       try {
         ({ text } = await this.client.complete(turns, { maxTokens: 80, temperature: 0 }));
       } catch (error) {
@@ -427,6 +432,10 @@ export class ModelParticipant {
           this.hooks.record?.(this.profileKey, { rateLimited: true, cooldownMs: wait });
         }
         this.hooks.log(`model ${this.name} in ${this.code}: abstained on close #${motion.id}: ${error.message}`);
+        // Abstaining gives up the vote, not the protection: a reply that started
+        // during the failed request keeps its window held until it lands.
+        clearInterval(guard);
+        if (this.busy) await this.settleBeforeVote(motion);
         return;
       } finally {
         clearInterval(guard);
