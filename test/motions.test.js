@@ -437,3 +437,22 @@ test("a model's window renewal during a hold uses the frozen clock, so resume do
   rooms.resumeRoom(room, "dev", sec(400));
   assert.equal(at(motion.windows.m0), sec(520), "120 s from the resume, not 320");
 });
+
+test("clocks set during a hold, by filing or by a wait, count from the frozen moment", () => {
+  // CodeRabbit's ninth pass. Filing: hold at 100, file at 300, resume at 400,
+  // and the quiet window should end at 520, not 720.
+  const filed = advisers({ models: 1, humans: 1 });
+  rooms.holdRoom(filed, "h0", sec(100));
+  const a = rooms.fileMotion(filed, { type: "close", proposer: "dev", summary: "done" }, sec(300)).motion;
+  rooms.resumeRoom(filed, "h0", sec(400));
+  assert.equal(at(a.windows.m0), sec(400) + WIN, "the model's window: one window from the resume");
+
+  // Wait: file at 0, hold at 100, a 60 s wait at 300, resume at 400. The quiet
+  // window had 20 s left, plus 60, so it ends at 480, not 660.
+  const waited = advisers({ models: 0, humans: 1 });
+  const b = rooms.fileMotion(waited, { type: "close", proposer: "dev", summary: "done" }, T0).motion;
+  rooms.holdRoom(waited, "h0", sec(100));
+  rooms.waitRoom(waited, { by: "h0", seconds: 60 }, sec(300));
+  rooms.resumeRoom(waited, "h0", sec(400));
+  assert.equal(at(b.quiet_until), sec(480));
+});
