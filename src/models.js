@@ -401,10 +401,13 @@ export class ModelParticipant {
       // moved its hard deadline with a wait or a hold, and the window to judge
       // is the stored one, which the clock keeps to the second, not a figure
       // tracked here that could run ahead of it.
-      const m = this.hooks.loadRoom(this.code)?.motions.find((x) => x.id === motion.id);
+      const room = this.hooks.loadRoom(this.code);
+      const m = room?.motions.find((x) => x.id === motion.id);
       if (!m || m.status !== "open") return;
       const now = Date.now();
-      if (now >= Date.parse(m.hard_deadline)) break;
+      // A hold freezes every clock but only moves the stored deadline on resume,
+      // so mid-hold the deadline can look passed when it is not. Keep waiting.
+      if (!room.held && now >= Date.parse(m.hard_deadline)) break;
       const key = m.eligible.find(isMe);
       const mine = key ? m.windows[key] : undefined;
       if (!mine || Date.parse(mine) - now < step / 2) await this.hooks.holdWindow?.(this.code, this.name, step);

@@ -275,7 +275,7 @@ export function createMcp({ service, version, log }) {
         // but the room can still speak or a person can veto before it carries.
         const quiet = m.status === "open" && !m.tally.pending.length && m.quiet_until;
         const state = quiet
-          ? `No one else votes; it carries at ${m.quiet_until}. Anyone speaking pushes that back, up to the hard deadline, and a human can veto it.`
+          ? `No one else votes; it carries at ${m.quiet_until}. A message from anyone not voting, which excludes you, pushes that back, never past the hard deadline; a human can veto it.`
           : m.status === "open" ? `Waiting on: ${m.tally.pending.join(", ") || "nobody"}.` : `It ${m.status} at once (${m.outcome.how}).`;
         const next = m.status === "open" ? "listen" : m.type === "close" && m.status === "carried" ? "leave" : "listen";
         return { text: `${head} ${state}\nnext: ${next}`, data: { ...r, next } };

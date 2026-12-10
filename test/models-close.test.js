@@ -271,3 +271,33 @@ test("a close's clocks moving is published, so the room page does not count down
     }
   }, { windowSeconds: 30 });
 });
+
+test("a held room keeps a writing model waiting, though its stored deadline looks passed", async () => {
+  // CodeRabbit's third pass: a hold only moves the stored deadline on resume, so
+  // mid-hold it can read as passed. The model must not take that as leave to vote.
+  const { ModelParticipant } = await import("../src/models.js");
+  const start = Date.now();
+  const iso = (ms) => new Date(ms).toISOString();
+  const motion = {
+    id: 1, type: "close", status: "open", proposer: "dev", summary: "done",
+    eligible: ["dev", "M"], votes: { dev: "yes" }, windows: { M: iso(start + 60_000) }, hard_deadline: iso(start + 300),
+  };
+  const room = { code: "MM-TEST", status: "open", held: { by: "Pat", since: iso(start) }, clock_config: { window_ms: 1000 }, messages: [], motions: [motion] };
+  let votedAt = null;
+  const mp = new ModelParticipant({
+    code: "MM-TEST", name: "M", profileKey: "p",
+    profile: { baseUrl: "http://127.0.0.1:1/v1", model: "m", timeoutMs: 120_000 },
+    hooks: { loadRoom: () => room, log: () => {}, holdWindow: async () => {}, vote: async () => { votedAt = Date.now() - start; } },
+  });
+  mp.client = { complete: async () => ({ text: "yes\nNothing to add.", ms: 1 }) };
+  mp.busy = true;
+  const voting = mp.voteOnClose({ ...motion });
+  await new Promise((r) => setTimeout(r, 1500)); // the stored deadline "passed" at 0.3 s
+  assert.equal(votedAt, null, "no vote while held and still writing");
+  const busyClearedAt = Date.now() - start;
+  mp.busy = false;
+  room.held = null;
+  motion.hard_deadline = iso(Date.now() + 60_000); // what resume does to it
+  await voting;
+  assert.ok(votedAt >= busyClearedAt, `voted at ${votedAt} ms, after the reply settled at ${busyClearedAt} ms`);
+});
