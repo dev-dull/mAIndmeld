@@ -414,6 +414,10 @@ export class ModelParticipant {
       ];
       let text;
       const repliesBefore = this.repliesStarted ?? 0;
+      // Cover the ballot request itself: a reply that starts while it is in
+      // flight must not be counted silent. Renew only if one does, so an
+      // abstention still lets the window run out on time.
+      const guard = setInterval(() => { if (this.busy) void this.renewIfLapsing(motion); }, 500);
       try {
         ({ text } = await this.client.complete(turns, { maxTokens: 80, temperature: 0 }));
       } catch (error) {
@@ -424,6 +428,8 @@ export class ModelParticipant {
         }
         this.hooks.log(`model ${this.name} in ${this.code}: abstained on close #${motion.id}: ${error.message}`);
         return;
+      } finally {
+        clearInterval(guard);
       }
       // A reply that began while it was deciding comes first; then decide again,
       // on a transcript that includes it. Count replies rather than test busy, so
@@ -455,12 +461,33 @@ export class ModelParticipant {
    * several request timeouts. Returns false if the motion resolved or the
    * participant stopped, true once it is free to decide.
    */
+  /**
+   * How long one hold of this model's vote window lasts: a request timeout, and
+   * at least five seconds, because the stored window is floored to the second and
+   * renewal polls every half second, so a tiny timeout would leave no slack.
+   */
+  get holdStepMs() {
+    return Math.max(this.profile.timeoutMs ?? 120_000, 5_000);
+  }
+
+  /** Hold this model's vote window for one step; a failure is logged, never thrown. */
+  async holdOwnWindow(motion) {
+    try {
+      await this.hooks.holdWindow?.(this.code, this.name, this.holdStepMs);
+    } catch (error) {
+      this.hooks.log(`model ${this.name} in ${this.code}: could not hold its window on close #${motion.id}, will retry: ${error.message}`);
+    }
+  }
+
+  /** Hold the stored window again once less than half a step of it is left. */
+  async renewIfLapsing(motion, m = this.hooks.loadRoom(this.code)?.motions.find((x) => x.id === motion.id), now = Date.now()) {
+    if (!m || m.status !== "open") return;
+    const key = m.eligible.find((n) => n.toLowerCase() === this.name.toLowerCase());
+    const mine = key ? m.windows[key] : undefined;
+    if (!mine || Date.parse(mine) - now < this.holdStepMs / 2) await this.holdOwnWindow(motion);
+  }
+
   async settleBeforeVote(motion) {
-    // Hold for at least five seconds and top up with half of that to spare: the
-    // stored window is floored to the second and this polls every half second,
-    // so a tiny request timeout would otherwise leave no slack.
-    const step = Math.max(this.profile.timeoutMs ?? 120_000, 5_000);
-    const isMe = (n) => n.toLowerCase() === this.name.toLowerCase();
     while (this.busy && !this.stopped) {
       // Read the motion as it stands: a person may have moved its deadline with
       // a wait or a hold, and the window that counts is the stored one.
@@ -471,17 +498,9 @@ export class ModelParticipant {
       // A hold freezes every clock but only moves the stored deadline on resume,
       // so mid-hold the deadline can look passed when it is not. Keep waiting.
       if (!room.held && now >= Date.parse(m.hard_deadline)) break;
-      const key = m.eligible.find(isMe);
-      const mine = key ? m.windows[key] : undefined;
-      if (!mine || Date.parse(mine) - now < step / 2) {
-        try {
-          await this.hooks.holdWindow?.(this.code, this.name, step);
-        } catch (error) {
-          // A renewal that fails is tried again on the next pass rather than
-          // ending the wait: giving up here would let the window lapse mid-reply.
-          this.hooks.log(`model ${this.name} in ${this.code}: could not hold its window on close #${motion.id}, will retry: ${error.message}`);
-        }
-      }
+      // A renewal that fails is tried again on the next pass rather than ending
+      // the wait: giving up here would let the window lapse mid-reply.
+      await this.renewIfLapsing(motion, m, now);
       await new Promise((r) => setTimeout(r, 500));
     }
     return !this.stopped;
