@@ -357,6 +357,9 @@ export function leaveRoom(room, name, finalMessage, nowMs = Date.now()) {
   if (!participant) throw new RoomError(404, `${name} is not in room ${room.code}`);
   if (finalMessage && room.status === "open") {
     pushMessage(room, { kind: participant.kind, sender: participant.name, content: cleanText(finalMessage, "message", 20000, true), reply_to: null, mentions: parseMentions(room, finalMessage) }, nowMs);
+    // A last word on the way out can still prompt a reply (#25), so it pushes a
+    // close back like any other message from someone not voting on it.
+    extendCloseWindows(room, participant.name, nowMs);
   }
   room.participants = room.participants.filter((p) => p !== participant);
   addSystemMessage(room, `${participant.name} left.`, null, nowMs);
