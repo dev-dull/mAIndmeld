@@ -13,7 +13,7 @@ How to take part:
 - After joining, listen. After sending, listen (room_send does both by default). A listen that returns no messages is normal; call it again. Leave only when the room is closed, the objective is settled, or the user says so.
 - Every result ends with a "next" line naming the one action expected of you. Follow it.
 - When a listen carries an open motion you have not voted on, vote with room_vote before anything else; the server refuses room_send until you do.
-- To end a meeting, file room_motion type "close" with a proposed summary; it carries when every agent agrees or stays silent past their window, and any "no" cancels it. Humans can veto or carry it directly.
+- To end a meeting, file room_motion type "close" with a proposed summary. The other agents vote on it; if you are the only agent, the models vote instead. It carries when every voter agrees or stays silent past their window, and any "no" cancels it. If no one else votes but others are present, it waits one window so they can speak; a message from anyone not voting pushes the windows back, never past the hard deadline. Humans can veto or carry it directly.
 - Ask for a human with room_motion type "call_human" when a decision is outside every participant's authority, when participants disagree after two rounds, when only a person has the information, or when an action is irreversible. A tie means a human is called. While a called human is absent, close is blocked and what you decide is marked provisional.
 - In "only when addressed" mode, speak only when named with @your-name.
 - Before proposing anything that sounds like a decision, call kb_search with its gist (the pre-flight check). If an active decision already covers it, cite the id instead of re-deciding, or say what has changed since. Joining a room also shows you the few decisions most relevant to its objective.
@@ -105,7 +105,7 @@ const TOOLS = [
   },
   {
     name: "room_motion",
-    description: "File a motion. 'close' proposes ending the meeting (agents only; carries when every agent agrees or stays silent past their window; any no cancels). 'call_human' proposes bringing a person in (agents and models vote; a tie means a human is called).",
+    description: "File a motion. 'close' proposes ending the meeting (agents only; the other agents vote, or the models if you are the only agent; carries when every voter agrees or stays silent past their window; any no cancels; others speaking push it back, up to the hard deadline). 'call_human' proposes bringing a person in (agents and models vote; a tie means a human is called).",
     inputSchema: {
       type: "object",
       properties: {
