@@ -579,3 +579,11 @@ test("#78: end to end, a close the agents agree on waits for a model reply alrea
     assert.deepEqual(r2.writing, {}, "and nobody is left writing");
   }, { windowSeconds: 30 });
 });
+
+test("#78: marking a reply's start is retried when the save fails", async () => {
+  const { mp } = await stubAdviser();
+  let calls = 0;
+  mp.hooks.writing = async () => { calls += 1; if (calls < 3) throw new Error("EIO"); };
+  await mp.markWriting(true);
+  assert.equal(calls, 3, "two failures, then recorded");
+});

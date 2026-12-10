@@ -549,3 +549,24 @@ test("#78: the motion view names who an open close is waiting on to finish writi
   assert.deepEqual(rooms.motionView(motion, null, room).writing, ["m0"]);
   assert.equal(rooms.motionView(motion, null).writing, undefined, "only when the room is given");
 });
+
+test("#78: a start after an unrecorded finish stamps the record afresh, so a running reply is not aged out", () => {
+  const room = setup({ models: 1 });
+  rooms.setWriting(room, "m0", true, T0); // its finish was never recorded
+  const restart = T0 + 2 * room.clock_config.hard_ms - 5000;
+  rooms.setWriting(room, "m0", true, restart); // a later reply starts
+  const { motion } = rooms.fileMotion(room, { type: "close", proposer: "a", summary: "done" }, restart + 10_000);
+  rooms.castVote(room, motion.id, { name: "b", vote: "yes" }, restart + 11_000);
+  rooms.castVote(room, motion.id, { name: "c", vote: "yes" }, restart + 12_000);
+  assert.equal(motion.status, "open", "the old stamp would be stale by now; the fresh one is not");
+});
+
+test("#78: a model named __proto__ is recorded like any other", () => {
+  const room = setup();
+  rooms.joinRoom(room, { name: "__proto__", kind: "model" }, T0);
+  assert.equal(rooms.setWriting(room, "__proto__", true, T0), true);
+  assert.deepEqual(rooms.writers(room, T0), ["__proto__"]);
+  assert.deepEqual(Object.keys(JSON.parse(JSON.stringify(room)).writing), ["__proto__"], "and it survives a save");
+  assert.equal(rooms.setWriting(room, "__proto__", false, T0), true);
+  assert.deepEqual(rooms.writers(room, T0), []);
+});

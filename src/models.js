@@ -470,12 +470,23 @@ export class ModelParticipant {
     await this.settleBeforeVote(motion);
   }
 
-  /** Record in the room that this model is, or is no longer, writing a reply; never throws. */
+  /**
+   * Record in the room that this model is, or is no longer, writing a reply.
+   * A failed save is retried twice, half a second apart. If it still fails,
+   * the reply goes ahead regardless: a store that cannot save a mark cannot
+   * save the reply either, and a close cannot carry through a store that is
+   * failing. A finish that is never recorded is refreshed by the next start and
+   * aged out by the stale guard. Never throws.
+   */
   async markWriting(on) {
-    try {
-      await this.hooks.writing?.(this.code, this.name, on);
-    } catch (error) {
-      this.hooks.log(`model ${this.name} in ${this.code}: could not record ${on ? "the start" : "the end"} of a reply: ${error.message}`);
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      try {
+        await this.hooks.writing?.(this.code, this.name, on);
+        return;
+      } catch (error) {
+        this.hooks.log(`model ${this.name} in ${this.code}: could not record ${on ? "the start" : "the end"} of a reply (attempt ${attempt} of 3): ${error.message}`);
+        if (attempt < 3) await new Promise((r) => setTimeout(r, 500));
+      }
     }
   }
 

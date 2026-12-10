@@ -689,9 +689,13 @@ export function setWriting(room, name, writing, nowMs = Date.now()) {
   room.writing ??= {};
   const key = Object.keys(room.writing).find((n) => sameName(n, name));
   if (writing) {
-    if (key) return false;
-    room.writing[name] = iso(nowMs);
-    return true;
+    // A model writes one reply at a time, so a start with a record already
+    // there means the last finish was never recorded. Stamp this start afresh
+    // either way, or the stale guard could age out a reply that is running.
+    // Define the property rather than assign it: a name like "__proto__"
+    // would otherwise hit the prototype setter and record nothing.
+    Object.defineProperty(room.writing, key ?? name, { value: iso(nowMs), enumerable: true, writable: true, configurable: true });
+    return !key;
   }
   if (!key) return false;
   delete room.writing[key];
