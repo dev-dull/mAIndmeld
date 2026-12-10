@@ -729,17 +729,18 @@ export function createApp(config = loadConfig()) {
      */
     async writing(code, name, on) {
       const { result, room } = await mutateAndPublish(code, (room) => {
-        if (room.status !== "open") return { changed: false, done: [] };
+        if (room.status !== "open") return { open: false, changed: false, done: [] };
         const changed = rooms.setWriting(room, name, on);
         const done = [];
         if (changed && !on) for (const m of rooms.openMotions(room)) if (rooms.evaluate(room, m.id)) done.push(m);
-        return { changed, done };
+        return { open: true, changed, done };
       });
       for (const m of result.done) afterMotion(code, m, "resolved", room);
       // An open close shows who it is waiting for, so tell the page it changed.
       if (result.changed) {
         for (const m of rooms.openMotions(room)) if (m.type === "close") events.notify(code, { type: "motion", action: "updated", motion: rooms.motionView(m, null, room) });
       }
+      return result.open;
     },
     async vote(code, name, id, vote, reason) {
       const { result: motion, room } = await mutateAndPublish(code, (room) => rooms.castVote(room, id, { name, vote, reason }));
@@ -808,7 +809,9 @@ export function createApp(config = loadConfig()) {
 
     async get(code) {
       const room = loadOr404(code);
-      return { room: { ...room, messages: withUrls(code, room.messages) }, invitation: invitationText(room, config.publicOrigin) };
+      // writers is judged here, on the server's clock, so the page agrees with
+      // the evaluator however far off the browser's clock is.
+      return { room: { ...room, messages: withUrls(code, room.messages), writers: rooms.writers(room) }, invitation: invitationText(room, config.publicOrigin) };
     },
 
     async list(name) {
@@ -1859,10 +1862,13 @@ export function createApp(config = loadConfig()) {
         }
         if (room.status === "closed" && room.ingest?.status === "pending") pendingIngests.add(room.code);
         if (room.status !== "open") continue;
-        // No reply survives a restart, so nobody is still writing one.
+        // No reply survives a restart, so nobody is still writing one. Through
+        // the room's queue like every mutation; anything queued after it, the
+        // scheduler's first pass included, sees the cleared record.
         if (Object.keys(room.writing ?? {}).length) {
-          room.writing = {};
-          store.saveRoom(room);
+          withRoom(room.code, (r) => {
+            r.writing = {};
+          }).catch((e) => log(`startup ${room.code}: could not clear writing: ${e.message}`));
         }
         if (rooms.openMotions(room).length) motionRooms.add(room.code);
         for (const l of rooms.activeLaunches(room)) {

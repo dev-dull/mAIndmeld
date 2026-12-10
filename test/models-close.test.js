@@ -618,3 +618,46 @@ test("#78: a message arriving while the start mark saves is kept", async () => {
   await mp.reply();
   assert.equal(scheduled, 1, "the reply is followed by another attempt");
 });
+
+test("#78: a reply that finds the room closed when it registers stops without calling the endpoint", async () => {
+  // From CodeRabbit's summary: the hook declined to register a reply in a closed
+  // room, but the model went on to send the room's context to its endpoint.
+  const { mp, calls } = await replyingAdviser(async (_c, _n, on) => (on ? false : true));
+  await mp.reply();
+  assert.equal(calls.complete, 0, "no request");
+  assert.equal(mp.stopped, true);
+  assert.equal(mp.busy, false);
+});
+
+test("#78: the room as served carries the server's own list of writers", async () => {
+  await withRoom(async ({ api, room, waitFor, code, ep }) => {
+    ep.state.replyDelayMs = 1500;
+    await api("POST", `/api/rooms/${code}/messages`, { content: "@Adviser a thought?" });
+    assert.ok(await waitFor(async () => ((await room(code)).writers || []).includes("Adviser")), "listed while it writes");
+    assert.ok(await waitFor(async () => (await room(code)).writers?.length === 0, 6000), "and not after");
+  }, { windowSeconds: 30 });
+});
+
+test("#78: a restart clears every writing record, through the room's queue", async () => {
+  const dataDir = tmpDataDir();
+  fs.writeFileSync(path.join(dataDir, "config.json"), JSON.stringify({ limits: { rooms_open_per_creator: 100 } }));
+  const config = loadConfig({ dataDir, port: 0 }, { USER: "tester" });
+  const first = createApp(config);
+  const { token } = first.auth.createToken("dev");
+  await first.start();
+  const res = await fetch(config.publicOrigin + "/api/rooms", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ title: "t", objective: "o" }) });
+  const code = (await res.json()).room.code;
+  await first.stop();
+  const stored = first.store.loadRoom(code);
+  stored.writing = { Ghost: new Date().toISOString() }; // a reply the crash cut short
+  first.store.saveRoom(stored);
+  const second = createApp(loadConfig({ dataDir, port: 0 }, { USER: "tester" }));
+  await second.start();
+  try {
+    await new Promise((r) => setTimeout(r, 200));
+    assert.deepEqual(second.store.loadRoom(code).writing, {});
+  } finally {
+    await second.stop();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
