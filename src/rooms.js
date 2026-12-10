@@ -473,18 +473,23 @@ export function extendCloseWindows(room, sender, nowMs = Date.now()) {
   for (const m of openMotions(room)) {
     if (m.type !== "close" || hasName(m.eligible, sender)) continue;
     const hard = Date.parse(m.hard_deadline);
-    const until = Math.min(nowMs + room.clock_config.window_ms, hard);
+    // While held, the clocks are frozen at the moment the hold began and resume
+    // shifts them by its length, so judge and extend in that frozen frame: a
+    // window with time left when the hold began is still live, and a message
+    // mid-hold earns a full window from the resume.
+    const clock = room.held ? Date.parse(room.held.since) : nowMs;
+    const until = Math.min(clock + room.clock_config.window_ms, hard);
     let moved = false;
     for (const [voter, end] of Object.entries(m.windows)) {
       const at = Date.parse(end);
-      if (at > nowMs && at < until) {
+      if (at > clock && at < until) {
         m.windows[voter] = iso(until);
         moved = true;
       }
     }
     if (m.quiet_until) {
       const at = Date.parse(m.quiet_until);
-      if (at > nowMs && at < until) {
+      if (at > clock && at < until) {
         m.quiet_until = iso(until);
         moved = true;
       }

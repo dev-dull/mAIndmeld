@@ -405,3 +405,24 @@ test("#25: a last word on leaving pushes a close back too; a voter's departure d
   rooms.leaveRoom(room, "m0", null, sec(150));
   assert.equal(motion.windows.b, before);
 });
+
+test("#25: a message during a hold extends in the frozen clock, so it earns a full window from the resume", () => {
+  // CodeRabbit's case: file at 0, hold at 100, a person speaks at 150, resume at 200.
+  // The quiet window had 20 s left when the hold froze it; judged by the wall
+  // clock it looked expired, the message was ignored, and the close carried
+  // 20 s after resume.
+  const room = advisers({ models: 0, humans: 1 });
+  const { motion } = rooms.fileMotion(room, { type: "close", proposer: "dev", summary: "done" }, T0);
+  rooms.holdRoom(room, "h0", sec(100));
+  rooms.sendMessage(room, { sender: "h0", content: "Wait, one more point." }, sec(150));
+  rooms.resumeRoom(room, "h0", sec(200));
+  assert.equal(at(motion.quiet_until), sec(200) + WIN, "a full window from the resume, not 20 s");
+
+  // A window that had genuinely lapsed before the hold stays lapsed.
+  const lapsed = advisers({ models: 0, humans: 1 });
+  const m2 = rooms.fileMotion(lapsed, { type: "close", proposer: "dev", summary: "done" }, T0).motion;
+  m2.quiet_until = new Date(sec(90)).toISOString().replace(/\.\d{3}Z$/, "Z");
+  rooms.holdRoom(lapsed, "h0", sec(100));
+  rooms.sendMessage(lapsed, { sender: "h0", content: "Too late?" }, sec(150));
+  assert.equal(at(m2.quiet_until), sec(90), "not revived");
+});

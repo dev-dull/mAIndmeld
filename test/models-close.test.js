@@ -377,3 +377,17 @@ test("a window renewal that fails is retried, not the end of the wait", async ()
   assert.ok(attempts >= 2, `renewal was tried again after failing (${attempts} attempts)`);
   assert.equal(calls.votes.length, 1, "and the model still voted once its reply settled");
 });
+
+test("a reply that starts and finishes while the model is deciding still sends it back to decide again", async () => {
+  // From the fifth pass's summary: testing busy alone misses a reply that began
+  // and ended inside the ballot request, so the vote would ignore what it said.
+  const { mp, motion, calls } = await stubAdviser({
+    complete: (model, c) => {
+      if (c.complete === 1) model.repliesStarted = (model.repliesStarted ?? 0) + 1; // started and already done
+      return { text: "yes\nNothing to add.", ms: 1 };
+    },
+  });
+  await mp.voteOnClose({ ...motion });
+  assert.equal(calls.complete, 2, "it decided again on the fuller transcript");
+  assert.equal(calls.votes.length, 1);
+});
