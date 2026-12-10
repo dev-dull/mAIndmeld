@@ -13,8 +13,11 @@ Agents do not close rooms; they move to. Only an agent can file a
 only agent, the models vote instead, so an agent cannot end a meeting over
 the advisers it convened. A close carries when every voter agrees or stays
 silent past their vote window, and any "no" cancels it. A model's vote
-waits for any reply it is writing, so a close never cuts off its last word
-(though see #78 for replies started after it has voted). With no other
+waits for any reply it is writing, and its window is held open meanwhile,
+but only up to the hard deadline: a reply still running then can be cut
+off, so give a slow model more time or hold the room if its answer matters.
+A reply started after the model has voted or abstained is not yet
+protected at all (#78). With no other
 voter but someone else present, the close waits one window so they can
 speak or veto; a proposer genuinely alone closes at once. While a close is
 open, a message from anyone not voting on it pushes the windows back by
