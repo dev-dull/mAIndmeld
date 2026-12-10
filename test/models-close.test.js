@@ -391,3 +391,35 @@ test("a reply that starts and finishes while the model is deciding still sends i
   assert.equal(calls.complete, 2, "it decided again on the fuller transcript");
   assert.equal(calls.votes.length, 1);
 });
+
+test("a reply starting during the ballot request renews the window; a quiet abstention does not", async () => {
+  // From CodeRabbit's sixth pass: nothing renewed the window while the ballot
+  // request was in flight, so a reply starting then could be counted silent.
+  const iso = (ms) => new Date(ms).toISOString();
+  let holds = 0;
+  const { mp, motion, calls } = await stubAdviser({
+    holdWindow: async () => { holds += 1; motion.windows.M = iso(Date.now() + 60_000); },
+    complete: async (model, c) => {
+      if (c.complete === 1) {
+        model.busy = true; // a reply begins while the ballot is being asked
+        model.repliesStarted = (model.repliesStarted ?? 0) + 1;
+        await new Promise((r) => setTimeout(r, 1200));
+        model.busy = false;
+      }
+      return { text: "yes\nNothing to add.", ms: 1 };
+    },
+  });
+  motion.windows.M = iso(Date.now() + 1000); // about to lapse
+  await mp.voteOnClose({ ...motion });
+  assert.ok(holds >= 1, "the window was renewed mid-request, while the reply was being written");
+  assert.equal(calls.votes.length, 1);
+
+  holds = 0;
+  const quiet = await stubAdviser({
+    holdWindow: async () => { holds += 1; },
+    complete: async () => { await new Promise((r) => setTimeout(r, 1200)); throw new Error("endpoint down"); },
+  });
+  quiet.motion.windows.M = iso(Date.now() + 1000);
+  await quiet.mp.voteOnClose({ ...quiet.motion });
+  assert.equal(holds, 0, "an abstaining model with no reply in progress lets its window run out on time");
+});
