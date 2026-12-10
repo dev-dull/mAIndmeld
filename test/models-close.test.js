@@ -661,3 +661,35 @@ test("#78: a restart clears every writing record, through the room's queue", asy
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test("#78: after registering, a reply re-checks the room and stops if it was stopped or removed meanwhile", async () => {
+  // CodeRabbit's fourth pass: registration can take retries, and the checks made
+  // before it were not repeated after, so a stopped or removed model could still
+  // send the room's context to its endpoint.
+  const stoppedDuring = await replyingAdviser(async (_c, _n, on) => {
+    if (on) { stoppedDuring.mp.stopped = true; throw new Error("EIO"); } // stopped while saves fail
+  });
+  await stoppedDuring.mp.reply();
+  assert.equal(stoppedDuring.calls.complete, 0, "stopped during registration: no request");
+
+  const marks = [];
+  const removed = await replyingAdviser(async (_c, _n, on) => {
+    marks.push(on);
+    if (on) removed.mp.hooks.loadRoom().participants = [{ name: "dev", kind: "agent" }]; // removed meanwhile
+    return true;
+  });
+  await removed.mp.reply();
+  assert.equal(removed.calls.complete, 0, "removed during registration: no request");
+  assert.deepEqual(marks, [true, false], "and its mark is cleared");
+});
+
+test("#78: admission is checked after registering, so a refusal spends nothing and a fresh cooldown is seen", async () => {
+  const order = [];
+  const s = await replyingAdviser(async (_c, _n, on) => { order.push(on ? "mark" : "unmark"); return true; });
+  s.mp.hooks.allowCall = () => { order.push("admit"); return { ok: false, reason: "rate", retryInMs: 60_000 }; };
+  await s.mp.reply();
+  clearTimeout(s.mp.timer);
+  assert.deepEqual(order, ["mark", "admit", "unmark"]);
+  assert.equal(s.calls.complete, 0);
+  assert.equal(s.mp.busy, false);
+});
