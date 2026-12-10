@@ -16,8 +16,9 @@ silent past their vote window, and any "no" cancels it. No close
 carries while a model is writing a reply, whether or not it votes and
 however it voted, and the room page and `room_motion` say whom it is
 waiting for. That holds only up to the hard deadline: a reply still
-running then can be cut off, so give a slow model more time or hold the
-room if its answer matters, and keep it held until the reply lands: the
+running then can be cut off, so hold the room if its answer matters, and
+keep it held until the reply lands; giving the model more time moves only
+closes it votes on. The
 server stops trusting a writing record twice the hard deadline old, and a
 hold does not stop that record ageing. A "no", or a person carrying or vetoing, does
 not wait. With no other

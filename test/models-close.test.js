@@ -587,3 +587,34 @@ test("#78: marking a reply's start is retried when the save fails", async () => 
   await mp.markWriting(true);
   assert.equal(calls, 3, "two failures, then recorded");
 });
+
+/** A stubbed adviser wired so reply() runs end to end: a participant, a message to answer, a post hook. */
+async function replyingAdviser(writing) {
+  const s = await stubAdviser({ complete: () => ({ text: "A thought.", ms: 1 }) });
+  const room = s.mp.hooks.loadRoom();
+  room.participants = [{ name: "dev", kind: "agent" }, { name: "M", kind: "model" }];
+  room.messages = [{ id: 1, sender: "dev", kind: "agent", content: "Thoughts?", created_at: new Date().toISOString(), mentions: [] }];
+  s.mp.hooks.post = async () => {};
+  s.mp.hooks.writing = writing;
+  return s;
+}
+
+test("#78: a reply's finish is recorded while still busy, so no later reply can start in between", async () => {
+  // CodeRabbit: with busy already false, a retry timer could start reply B during
+  // reply A's finish retries; B stamped the record and A's finish then deleted it.
+  const seen = [];
+  const { mp } = await replyingAdviser(async (_c, _n, on) => { seen.push({ on, busy: mp.busy }); });
+  await mp.reply();
+  assert.deepEqual(seen, [{ on: true, busy: true }, { on: false, busy: true }], "both marks happen inside the busy section");
+  mp.busy = true;
+  await mp.reply();
+  assert.equal(mp.pendingAgain, true, "a trigger arriving while busy is kept for afterwards, not dropped");
+});
+
+test("#78: a message arriving while the start mark saves is kept", async () => {
+  let scheduled = 0;
+  const { mp } = await replyingAdviser(async (_c, _n, on) => { if (on) mp.pendingAgain = true; });
+  mp.schedule = () => { scheduled += 1; };
+  await mp.reply();
+  assert.equal(scheduled, 1, "the reply is followed by another attempt");
+});
