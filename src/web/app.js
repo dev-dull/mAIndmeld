@@ -402,7 +402,7 @@ function renderMotions(room) {
       <div class="head">#${m.id} ${what} · by ${esc(m.proposer)}</div>
       ${text ? `<div class="reason">${esc(text)}</div>` : ""}
       <div class="tally">${voters}</div>
-      ${m.quiet_until ? `<div class="reason">No one else votes. It carries in ${esc(countdown(m.quiet_until))}; anyone speaking pushes that back, and a person can veto it.</div>` : ""}
+      ${m.quiet_until ? `<div class="reason">No one else votes. It carries in ${esc(countdown(m.quiet_until))}. A message from anyone not voting pushes that back, never past the hard deadline, and a person can veto it.</div>` : ""}
       ${m.extended ? `<div class="clock">Extended by ${esc(m.extended.by)}'s message at ${esc(timeOf(m.extended.at))}</div>` : ""}
       <div class="clock">${room.held ? "on hold" : `hard deadline in ${esc(countdown(m.hard_deadline))}`}</div>
       <div class="buttons">
