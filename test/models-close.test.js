@@ -499,3 +499,51 @@ test("a failed room read while waiting on a reply is retried, not the end of the
   assert.ok(clearedAt !== null, "waited for the reply despite the failed read");
   assert.equal(calls.votes.length, 1, "and voted after it");
 });
+
+test("a failed scheduler tick keeps the room's motions scheduled; repeated failures or a vanished room drop it", async () => {
+  // #78: one transient read failure used to drop the room from the scheduler,
+  // leaving its open close unscheduled until a restart.
+  await withRoom(async ({ api, code, ep, app }) => {
+    ep.state.fail = true;
+    await fileClose(api, code);
+    const scheduled = async () => (await api("GET", "/api/health")).data.scheduler.rooms_with_motions;
+    assert.equal(await scheduled(), 1);
+    const load = app.store.loadRoom.bind(app.store);
+    let failing = 2;
+    app.store.loadRoom = (c) => { if (c === code && failing > 0) { failing -= 1; throw new Error("EIO"); } return load(c); };
+    await app.service.tick();
+    await app.service.tick();
+    assert.equal(await scheduled(), 1, "still scheduled after two failed ticks");
+    await app.service.tick();
+    assert.equal(await scheduled(), 1, "and a good tick resets the count");
+
+    failing = 5;
+    for (let i = 0; i < 5; i += 1) await app.service.tick();
+    assert.equal(await scheduled(), 0, "five failures running drop it");
+    app.store.loadRoom = load;
+  }, { windowSeconds: 30 });
+});
+
+test("#78: end to end, a close the agents agree on waits for a model reply already being written", async () => {
+  await withRoom(async ({ api, room, waitFor, code, ep }) => {
+    // A second agent makes the agents the voters; the model votes on nothing.
+    await api("POST", `/api/rooms/${code}/join`, { name: "ag2", kind: "agent" });
+    ep.state.replyDelayMs = 1500;
+    await api("POST", `/api/rooms/${code}/messages`, { content: "@Adviser one last thought?" });
+    assert.ok(await waitFor(async () => Object.keys((await room(code)).writing || {}).length === 1), "the room records the reply under way");
+    await fileClose(api, code);
+    const id = (await room(code)).motions.at(-1).id;
+    await api("POST", `/api/rooms/${code}/motions/${id}/vote`, { name: "ag2", vote: "yes" });
+    const r1 = await room(code);
+    assert.equal(r1.motions.at(-1).status, "open", "both agents agreed, but the adviser is writing");
+    // Promptly: the finish re-evaluates, rather than leaving it to the next
+    // scheduler tick five seconds on.
+    assert.ok(await waitFor(async () => (await room(code)).messages.some((m) => m.sender === "Adviser"), 6000), "the reply lands");
+    assert.ok(await waitFor(async () => (await room(code)).status !== "open", 1000), "and the close carries within a second of it");
+    const r2 = await room(code);
+    const reply = r2.messages.findIndex((m) => m.sender === "Adviser" && m.kind === "model");
+    const carried = r2.messages.findIndex((m) => m.kind === "system" && /carried/.test(m.content));
+    assert.ok(reply >= 0 && reply < carried, "the reply is in the record, before the close");
+    assert.deepEqual(r2.writing, {}, "and nobody is left writing");
+  }, { windowSeconds: 30 });
+});

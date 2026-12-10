@@ -138,6 +138,7 @@ export function createRoom({ title, objective, creator, responseMode, code, cloc
     human_present: false,
     human_acknowledged_at: null,
     held: null,
+    writing: {},
     ingest: null,
     ingest_enabled: false, // the server sets this at creation when a summarizer is configured
     ingest_grace_until: null,
@@ -176,6 +177,7 @@ export function upgradeRoom(room) {
   room.ingest_enabled ??= false;
   room.attachments ??= {}; // added with image attachments; older files simply have none
   room.launches ??= {}; // added with the runner; older files simply have none
+  room.writing ??= {}; // added with #78; who is writing a reply right now
   room.format = 2;
   return room;
 }
@@ -675,6 +677,38 @@ export function castVote(room, id, { name, vote, reason }, nowMs = Date.now()) {
 }
 
 /** Apply the resolution rules. Returns the motion if it resolved now, else null. */
+// ---------------------------------------------------------- who is writing
+
+/**
+ * Record that a model participant has started or finished writing a reply.
+ * A close does not carry while anyone is writing (#78), so a reply in progress
+ * always lands before the room shuts; the hard deadline still bounds the wait.
+ * Returns true if the record changed.
+ */
+export function setWriting(room, name, writing, nowMs = Date.now()) {
+  room.writing ??= {};
+  const key = Object.keys(room.writing).find((n) => sameName(n, name));
+  if (writing) {
+    if (key) return false;
+    room.writing[name] = iso(nowMs);
+    return true;
+  }
+  if (!key) return false;
+  delete room.writing[key];
+  return true;
+}
+
+/**
+ * Who is writing now. The hard deadline already bounds how long any one close
+ * waits; this guards later closes against a finish that was never recorded. A
+ * reply with rate-limit retries can outrun one hard deadline, so a record is
+ * ignored only once it is twice that old.
+ */
+export function writers(room, nowMs = Date.now()) {
+  const limit = 2 * (room.clock_config?.hard_ms ?? DEFAULT_CLOCKS.hard_ms);
+  return Object.entries(room.writing ?? {}).filter(([, since]) => nowMs - Date.parse(since) < limit).map(([n]) => n);
+}
+
 export function evaluate(room, id, nowMs = Date.now()) {
   const motion = findMotion(room, id);
   if (!motion || motion.status !== "open") return null;
@@ -687,6 +721,9 @@ export function evaluate(room, id, nowMs = Date.now()) {
 
   if (motion.type === "close") {
     if (no.length) return resolveMotion(room, motion, { carried: false, how: "votes", silent: [] }, nowMs);
+    // A reply being written lands first, whoever is writing it and however they
+    // voted (#78). A "no" above still cancels at once: that swallows nothing.
+    if (!pastHard && writers(room, nowMs).length) return null;
     if (pending.length === 0) {
       if (motion.quiet_until && nowMs < Date.parse(motion.quiet_until) && !pastHard) return null;
       const how = motion.quiet_until ? "quiet" : motion.eligible.length === 1 ? "lone_proposer" : "votes";
@@ -819,10 +856,12 @@ export function messagesAfter(room, after) {
 }
 
 /** A motion as a voter sees it. */
-export function motionView(motion, name) {
+export function motionView(motion, name, room = null) {
   const t = tally(motion);
   return {
     ...motion,
+    // Who an open close is waiting on to finish a reply (#78), when the room is known.
+    ...(room && motion.type === "close" && motion.status === "open" ? { writing: writers(room) } : {}),
     tally: { yes: t.yes.length, no: t.no.length, pending: t.pending },
     your_vote: name ? motion.votes[motion.eligible.find((n) => sameName(n, name))] ?? null : null,
     delivered: name ? motion.delivered_to[motion.eligible.find((n) => sameName(n, name)) ?? name] !== undefined : null,

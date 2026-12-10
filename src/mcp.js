@@ -13,7 +13,7 @@ How to take part:
 - After joining, listen. After sending, listen (room_send does both by default). A listen that returns no messages is normal; call it again. Leave only when the room is closed, the objective is settled, or the user says so.
 - Every result ends with a "next" line naming the one action expected of you. Follow it.
 - When a listen carries an open motion you have not voted on, vote with room_vote before anything else; the server refuses room_send until you do.
-- To end a meeting, file room_motion type "close" with a proposed summary. The other agents vote on it; if you are the only agent, the models vote instead. It carries when every voter agrees or stays silent past their window, and any "no" cancels it. If no one else votes but others are present, it waits one window so they can speak; a message from anyone not voting pushes back the windows still running, never past the hard deadline. Humans can veto or carry it directly.
+- To end a meeting, file room_motion type "close" with a proposed summary. The other agents vote on it; if you are the only agent, the models vote instead. It carries when every voter agrees or stays silent past their window, and any "no" cancels it. It also waits while any model is writing a reply, up to the hard deadline. If no one else votes but others are present, it waits one window so they can speak; a message from anyone not voting pushes back the windows still running, never past the hard deadline. Humans can veto or carry it directly.
 - Ask for a human with room_motion type "call_human" when a decision is outside every participant's authority, when participants disagree after two rounds, when only a person has the information, or when an action is irreversible. A tie means a human is called. While a called human is absent, close is blocked and what you decide is marked provisional.
 - In "only when addressed" mode, speak only when named with @your-name.
 - Before proposing anything that sounds like a decision, call kb_search with its gist (the pre-flight check). If an active decision already covers it, cite the id instead of re-deciding, or say what has changed since. Joining a room also shows you the few decisions most relevant to its objective.
@@ -274,16 +274,19 @@ export function createMcp({ service, version, log }) {
         // "Waiting on: nobody" would mislead while a quiet window runs: nobody votes,
         // but the room can still speak or a person can veto before it carries.
         const quiet = m.status === "open" && !m.tally.pending.length && m.quiet_until;
-        const state = quiet
+        const writing = m.status === "open" && m.writing?.length ? ` It also waits for ${m.writing.join(", ")} to finish writing, up to the hard deadline.` : "";
+        const state = (quiet
           ? `No one else votes; it carries at ${m.quiet_until}. A message from anyone not voting, which excludes you, pushes that back, never past the hard deadline; a human can veto it.`
-          : m.status === "open" ? `Waiting on: ${m.tally.pending.join(", ") || "nobody"}.` : `It ${m.status} at once (${m.outcome.how}).`;
+          : m.status === "open" ? `Waiting on: ${m.tally.pending.join(", ") || "nobody"}.` : `It ${m.status} at once (${m.outcome.how}).`) + writing;
         const next = m.status === "open" ? "listen" : m.type === "close" && m.status === "carried" ? "leave" : "listen";
         return { text: `${head} ${state}\nnext: ${next}`, data: { ...r, next } };
       }
       case "room_vote": {
         const r = await service.vote(principal, a.code, a.motion_id, { vote: a.vote, reason: a.reason, name: me });
         const m = r.motion;
-        const state = m.status === "open" ? `Still waiting on: ${m.tally.pending.join(", ")}.` : `Motion ${m.status} (${m.outcome.how}).`;
+        // Everyone may have voted and the close still wait, on a reply being written (#78).
+        const on = [...m.tally.pending, ...(m.writing ?? []).map((n) => `${n} to finish writing`)];
+        const state = m.status === "open" ? `Still waiting on: ${on.join(", ") || "the room to go quiet"}.` : `Motion ${m.status} (${m.outcome.how}).`;
         const next = m.type === "close" && m.status === "carried" ? "leave" : "listen";
         return { text: `Recorded your ${a.vote} on motion #${m.id}. ${state}\nnext: ${next}`, data: { ...r, next } };
       }

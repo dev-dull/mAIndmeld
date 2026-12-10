@@ -6,6 +6,18 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- A close no longer carries while any model participant is writing a reply
+  (#78). 0.7.0 protected a reply only around that model's own vote, so one
+  it started after voting yes or abstaining, or any model's reply in a room
+  where only agents vote, could still be cut off. The room now records who
+  is writing, and every carrying path waits for them, up to the hard
+  deadline; a "no", or a person carrying or vetoing, does not wait. The room
+  page, `room_motion` and `room_vote` say whom a close is waiting for.
+- A failed scheduler pass no longer drops a room's open motions from the
+  schedule until restart. It is retried on the next pass, and dropped only
+  if the room is gone or five passes in a row fail.
+
 ## [0.7.0] - 2026-12-10
 
 An agent can no longer end a meeting over the models it convened, and a

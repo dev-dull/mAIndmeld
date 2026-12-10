@@ -198,6 +198,8 @@ export function createApp(config = loadConfig()) {
 
   const notifier = createNotifier(config, log);
   const motionRooms = new Set(); // rooms with an open motion, for the scheduler
+  const motionTickFailures = new Map(); // room code -> consecutive failed ticks
+  const MOTION_TICK_FAILURES_MAX = 5;
   const abandonCandidates = new Set(); // open rooms an agent or model created that nobody else has joined
   const closingRooms = new Set(); // rooms in `closing`, watched for the maximum age
   const pendingIngests = new Set(); // rooms whose ingest gave up and awaits a retry
@@ -543,7 +545,7 @@ export function createApp(config = loadConfig()) {
   }
 
   function afterMotion(code, motion, action, room) {
-    events.notify(code, { type: "motion", action, motion: rooms.motionView(motion, null) });
+    events.notify(code, { type: "motion", action, motion: rooms.motionView(motion, null, room) });
     if (motion.status === "open") {
       motionRooms.add(code);
       return;
@@ -714,6 +716,25 @@ export function createApp(config = loadConfig()) {
     },
     async holdWindow(code, name, ms) {
       await withRoomPublishingClocks(code, (room) => rooms.extendVoterWindow(room, name, ms));
+    },
+    /**
+     * A model started or finished writing a reply. A close waits while anyone
+     * writes (#78), so a finish re-evaluates at once: a close held only by this
+     * reply carries now rather than at the next tick.
+     */
+    async writing(code, name, on) {
+      const { result, room } = await mutateAndPublish(code, (room) => {
+        if (room.status !== "open") return { changed: false, done: [] };
+        const changed = rooms.setWriting(room, name, on);
+        const done = [];
+        if (changed && !on) for (const m of rooms.openMotions(room)) if (rooms.evaluate(room, m.id)) done.push(m);
+        return { changed, done };
+      });
+      for (const m of result.done) afterMotion(code, m, "resolved", room);
+      // An open close shows who it is waiting for, so tell the page it changed.
+      if (result.changed) {
+        for (const m of rooms.openMotions(room)) if (m.type === "close") events.notify(code, { type: "motion", action: "updated", motion: rooms.motionView(m, null, room) });
+      }
     },
     async vote(code, name, id, vote, reason) {
       const { result: motion, room } = await mutateAndPublish(code, (room) => rooms.castVote(room, id, { name, vote, reason }));
@@ -1125,14 +1146,14 @@ export function createApp(config = loadConfig()) {
         rooms.fileMotion(room, { type: body.type, proposer: me, reason: body.reason, summary: body.summary }),
       );
       if (!result.existing) afterMotion(code, result.motion, "filed", room);
-      return { motion: rooms.motionView(result.motion, me), existing: result.existing };
+      return { motion: rooms.motionView(result.motion, me, room), existing: result.existing };
     },
 
     async vote(principal, code, id, body) {
       const me = body.name || principal.name;
       const { result: motion, room } = await mutateAndPublish(code, (room) => rooms.castVote(room, id, { name: me, vote: body.vote, reason: body.reason }));
       afterMotion(code, motion, "voted", room);
-      return { motion: rooms.motionView(motion, me) };
+      return { motion: rooms.motionView(motion, me, room) };
     },
 
     async override(principal, code, id, body) {
@@ -1213,10 +1234,22 @@ export function createApp(config = loadConfig()) {
             afterMotion(code, m, "resolved", room);
             resolved.push({ code, id: m.id, status: m.status, how: m.outcome.how });
           }
+          motionTickFailures.delete(code);
           if (!rooms.openMotions(room).length) motionRooms.delete(code);
         } catch (error) {
-          log(`tick ${code}: ${error.message}`);
-          motionRooms.delete(code);
+          // A transient read or save failure must not leave an open motion
+          // unscheduled until a restart: keep the room and try again next tick.
+          // Drop it only if it is gone, or after repeated failures.
+          const failures = (motionTickFailures.get(code) ?? 0) + 1;
+          const gone = error.status === 404;
+          if (gone || failures >= MOTION_TICK_FAILURES_MAX) {
+            motionRooms.delete(code);
+            motionTickFailures.delete(code);
+            log(`tick ${code}: ${error.message}; ${gone ? "room is gone" : `failed ${failures} ticks running`}, no longer scheduling its motions`);
+          } else {
+            motionTickFailures.set(code, failures);
+            log(`tick ${code}: ${error.message}; will retry (${failures}/${MOTION_TICK_FAILURES_MAX})`);
+          }
         }
       }
       // Closing rooms past their maximum age close with the summary still pending.
@@ -1822,6 +1855,11 @@ export function createApp(config = loadConfig()) {
         }
         if (room.status === "closed" && room.ingest?.status === "pending") pendingIngests.add(room.code);
         if (room.status !== "open") continue;
+        // No reply survives a restart, so nobody is still writing one.
+        if (Object.keys(room.writing ?? {}).length) {
+          room.writing = {};
+          store.saveRoom(room);
+        }
         if (rooms.openMotions(room).length) motionRooms.add(room.code);
         for (const l of rooms.activeLaunches(room)) {
           launchIndex.set(l.id, room.code);

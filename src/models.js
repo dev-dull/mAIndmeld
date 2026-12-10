@@ -477,6 +477,15 @@ export class ModelParticipant {
    * several request timeouts. Returns false if the motion resolved or the
    * participant stopped, true once it is free to decide.
    */
+  /** Record in the room that this model is, or is no longer, writing a reply; never throws. */
+  async markWriting(on) {
+    try {
+      await this.hooks.writing?.(this.code, this.name, on);
+    } catch (error) {
+      this.hooks.log(`model ${this.name} in ${this.code}: could not record ${on ? "the start" : "the end"} of a reply: ${error.message}`);
+    }
+  }
+
   /**
    * How long one hold of this model's vote window lasts: a request timeout, and
    * at least five seconds, because the stored window is floored to the second and
@@ -579,6 +588,9 @@ export class ModelParticipant {
     }
     this.busy = true;
     this.repliesStarted = (this.repliesStarted ?? 0) + 1;
+    // Tell the room a reply is under way, so a close waits for it (#78). A
+    // failure to record it must not stop the reply itself.
+    await this.markWriting(true);
     this.pendingAgain = false;
     try {
       const { text, ms } = await this.completeWithinLimit(room);
@@ -622,6 +634,7 @@ export class ModelParticipant {
       }
     } finally {
       this.busy = false;
+      await this.markWriting(false);
       if (this.pendingAgain && !this.stopped) this.schedule();
     }
   }
