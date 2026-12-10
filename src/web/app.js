@@ -779,6 +779,9 @@ function initRoom() {
   es.addEventListener("motion", () => loadRoom(code).catch(() => {}));
   es.addEventListener("launch", () => loadRoom(code).then(() => renderHarnesses(state.room)).catch(() => {}));
   setInterval(() => state.room && renderRoomMeta(state.room), 5_000);
+  // The writer list is judged on the server's clock, and a stale record stops
+  // counting without any event, so refetch while anyone is listed as writing.
+  setInterval(() => state.room?.writers?.length && loadRoom(code).catch(() => {}), 5_000);
   // Runners come and go without a room event; refresh the offer list now and then while the room is open.
   setInterval(() => state.room && state.room.status === "open" && renderHarnesses(state.room).catch(() => {}), 30_000);
 

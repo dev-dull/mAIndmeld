@@ -588,9 +588,31 @@ export class ModelParticipant {
       if (!addressed) return;
     }
 
+    this.busy = true;
+    this.repliesStarted = (this.repliesStarted ?? 0) + 1;
+    // Cleared before the mark, so a message arriving while it saves is kept.
+    this.pendingAgain = false;
+    // Tell the room a reply is under way, so a close waits for it (#78). The
+    // save can take a moment, retries included, so everything that decided a
+    // reply was wanted is checked again afterwards, on the room as it is now:
+    // nothing goes to the endpoint for a room that has closed, a participant
+    // that has left or stopped, or a profile that has since been throttled.
+    // A start that could not be saved at all still goes ahead (see markWriting).
+    const registered = await this.markWriting(true);
+    const now = registered ? this.hooks.loadRoom(this.code) : null;
+    const stillHere = now && now.status === "open" && !this.stopped && now.participants.some((p) => p.name.toLowerCase() === this.name.toLowerCase());
+    if (!stillHere) {
+      if (registered) await this.markWriting(false);
+      this.busy = false;
+      return this.stop();
+    }
+    // Admission last, so a refusal spends no slot and a cooldown set by another
+    // room during the save is seen.
     const allowed = this.hooks.allowCall ? this.hooks.allowCall(this.profileKey) : true;
     const allow = typeof allowed === "object" ? allowed : { ok: allowed };
     if (!allow.ok) {
+      await this.markWriting(false);
+      this.busy = false;
       if (allow.reason === "rate") {
         // The profile is throttled by the provider, in this room or another one.
         // Come back when it clears instead of spending more of an empty quota.
@@ -604,20 +626,8 @@ export class ModelParticipant {
       this.lastReplyAt = Date.now();
       return;
     }
-    this.busy = true;
-    this.repliesStarted = (this.repliesStarted ?? 0) + 1;
-    // Cleared before the mark, so a message arriving while it saves is kept.
-    this.pendingAgain = false;
-    // Tell the room a reply is under way, so a close waits for it (#78). A
-    // failure to record it must not stop the reply itself, but a room that
-    // closed meanwhile must: there is nothing to reply to, and the request
-    // would send the room's context to the endpoint for nothing.
-    if (!(await this.markWriting(true))) {
-      this.busy = false;
-      return this.stop();
-    }
     try {
-      const { text, ms } = await this.completeWithinLimit(room);
+      const { text, ms } = await this.completeWithinLimit(now);
       this.latencies.push(ms);
       if (this.latencies.length > 200) this.latencies.shift();
       this.hooks.record?.(this.profileKey, { ms });
