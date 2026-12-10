@@ -301,3 +301,79 @@ test("a held room keeps a writing model waiting, though its stored deadline look
   await voting;
   assert.ok(votedAt >= busyClearedAt, `voted at ${votedAt} ms, after the reply settled at ${busyClearedAt} ms`);
 });
+
+/** A model participant wired to hand-made hooks, for timing the close vote exactly. */
+async function stubAdviser({ allowCall, holdWindow, complete } = {}) {
+  const { ModelParticipant } = await import("../src/models.js");
+  const iso = (ms) => new Date(ms).toISOString();
+  const now = Date.now();
+  const motion = {
+    id: 1, type: "close", status: "open", proposer: "dev", summary: "done",
+    eligible: ["dev", "M"], votes: { dev: "yes" }, windows: { M: iso(now + 60_000) }, hard_deadline: iso(now + 600_000),
+  };
+  const room = { code: "MM-TEST", status: "open", clock_config: { window_ms: 1000 }, messages: [], motions: [motion] };
+  const calls = { complete: 0, votes: [] };
+  const mp = new ModelParticipant({
+    code: "MM-TEST", name: "M", profileKey: "p",
+    profile: { baseUrl: "http://127.0.0.1:1/v1", model: "m", timeoutMs: 120_000 },
+    hooks: {
+      loadRoom: () => room, log: () => {},
+      allowCall: allowCall || (() => ({ ok: true })),
+      holdWindow: holdWindow || (async () => {}),
+      vote: async (_c, _n, _id, vote) => { calls.votes.push({ vote, at: Date.now(), busy: mp.busy }); },
+    },
+  });
+  mp.client = { complete: async (...args) => { calls.complete += 1; return complete ? complete(mp, calls) : { text: "yes\nNothing to add.", ms: 1 }; } };
+  return { mp, motion, calls };
+}
+
+test("a close vote respects the profile's admission controls, and abstains when refused", async () => {
+  // CodeRabbit's fourth pass: the vote called the endpoint directly, skipping the
+  // hourly cap and the shared rate-limit cooldown that every reply respects.
+  for (const refusal of [{ ok: false, reason: "cap" }, { ok: false, reason: "rate", retryInMs: 30_000 }]) {
+    const { mp, motion, calls } = await stubAdviser({ allowCall: () => refusal });
+    await mp.voteOnClose({ ...motion });
+    assert.equal(calls.complete, 0, `no request spent while ${refusal.reason === "rate" ? "rate limited" : "over the hourly cap"}`);
+    assert.deepEqual(calls.votes, [], "and no vote invented");
+  }
+});
+
+test("a reply that starts while the model is deciding lands first, and the model decides again", async () => {
+  // CodeRabbit's fourth pass: the wait only covered a reply already running. A
+  // message arriving mid-decision can start a new one, and the vote must not
+  // land while that reply is unfinished.
+  let clearedAt = null;
+  const { mp, motion, calls } = await stubAdviser({
+    complete: (model, c) => {
+      if (c.complete === 1) {
+        model.busy = true; // a new reply begins while the vote is being decided
+        setTimeout(() => { clearedAt = Date.now(); model.busy = false; }, 1200);
+      }
+      return { text: "yes\nNothing to add.", ms: 1 };
+    },
+  });
+  await mp.voteOnClose({ ...motion });
+  assert.equal(calls.complete, 2, "it decided again once the reply had landed");
+  assert.equal(calls.votes.length, 1);
+  assert.equal(calls.votes[0].busy, false, "the vote was never cast mid-reply");
+  assert.ok(calls.votes[0].at >= clearedAt, "and came after the reply settled");
+});
+
+test("a window renewal that fails is retried, not the end of the wait", async () => {
+  // From the fourth pass's summary: a failed renewal used to end the vote worker,
+  // leaving the window to lapse mid-reply.
+  let attempts = 0;
+  const { mp, motion, calls } = await stubAdviser({
+    holdWindow: async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("disk full");
+      motion.windows.M = new Date(Date.now() + 120_000).toISOString();
+    },
+  });
+  motion.windows.M = new Date(Date.now() + 100).toISOString(); // close to lapsing, so it must renew
+  mp.busy = true;
+  setTimeout(() => { mp.busy = false; }, 1500);
+  await mp.voteOnClose({ ...motion });
+  assert.ok(attempts >= 2, `renewal was tried again after failing (${attempts} attempts)`);
+  assert.equal(calls.votes.length, 1, "and the model still voted once its reply settled");
+});

@@ -387,71 +387,101 @@ export class ModelParticipant {
    * runs out, so it can neither block the close nor wave it through early.
    */
   async voteOnClose(motion) {
-    // Wait for the reply in progress to settle, not for any timer. A reply is
-    // not one request: completeWithinLimit may wait out a rate limit and try
-    // again, so it can run several request timeouts plus the waits between
-    // them, and a slow local model's single timeout already exceeds the default
-    // window. Holding the window in steps for as long as the model is busy keeps
-    // it from being counted silent mid-reply; the hard deadline, which never
-    // moves, still bounds the whole thing.
-    // Hold for at least five seconds and top up with half of that to spare. The
+    // A model's vote must never land while it is still writing a reply, or a
+    // yes could close the room on its own last word (#1). So: let any reply in
+    // progress settle, decide, and if a reply started while it was deciding,
+    // settle again and decide again on the fuller transcript. Bounded twice:
+    // by the hard deadline inside settleBeforeVote, and by a cap on re-decides,
+    // after which it abstains rather than vote mid-reply.
+    for (let decided = 0; decided < 3; decided += 1) {
+      if (!(await this.settleBeforeVote(motion))) return;
+      const room = this.hooks.loadRoom(this.code);
+      const open = room?.motions.find((m) => m.id === motion.id && m.status === "open");
+      if (!open || open.votes[this.name] !== undefined) return;
+      // A close vote is a real call on an endpoint other rooms share, so it goes
+      // through the same admission as a reply: the hourly cap and any provider
+      // cooldown. Refused, it abstains; its window then runs out as silence.
+      const allowed = this.hooks.allowCall ? this.hooks.allowCall(this.profileKey) : true;
+      const allow = typeof allowed === "object" ? allowed : { ok: allowed };
+      if (!allow.ok) {
+        this.hooks.log(`model ${this.name} in ${this.code}: abstained on close #${motion.id}: ${allow.reason === "rate" ? "profile is rate limited" : "hourly call cap reached"}`);
+        return;
+      }
+      const tail = room.messages.slice(-12).filter((m) => m.kind !== "system").map((m) => `${m.sender} (${m.kind}): ${messageText(m)}`).join("\n");
+      const turns = [
+        { role: "system", content: `You are ${this.name}, a participant in a meeting room. Answer with "yes" or "no" on the first line and one sentence of reasoning on the second line. Nothing else.` },
+        { role: "user", content: `${motion.proposer} moved to close the meeting with this summary:\n${motion.summary || "(no summary)"}\n\nRecent discussion:\n${tail || "(none)"}\n\nShould the meeting close now? Vote no only if a point you raised has not been addressed, or the summary misstates what was agreed. Otherwise vote yes.` },
+      ];
+      let text;
+      try {
+        ({ text } = await this.client.complete(turns, { maxTokens: 80, temperature: 0 }));
+      } catch (error) {
+        if (isRateLimited(error)) {
+          const wait = Math.max(1, error.retryAfterMs ?? this.profile.rateLimitBackoffMs ?? 20_000);
+          this.rateLimitedUntil = Date.now() + wait;
+          this.hooks.record?.(this.profileKey, { rateLimited: true, cooldownMs: wait });
+        }
+        this.hooks.log(`model ${this.name} in ${this.code}: abstained on close #${motion.id}: ${error.message}`);
+        return;
+      }
+      // A reply that began while it was deciding comes first; then decide again.
+      if (this.busy) continue;
+      // It may have resolved while the model was answering: a veto, or the
+      // others' silence. A vote on it now would only be refused.
+      if (!this.hooks.loadRoom(this.code)?.motions.some((m) => m.id === motion.id && m.status === "open")) return;
+      const [first, ...rest] = text.split("\n");
+      // Both answers explicitly. "I cannot answer this" is neither, and reading it
+      // as yes would invent the very agreement an abstention exists to avoid:
+      // with one model voter, it would close the room.
+      const vote = /^\s*yes\b/i.test(first) ? "yes" : /^\s*no\b/i.test(first) ? "no" : null;
+      if (!vote) {
+        this.hooks.log(`model ${this.name} in ${this.code}: abstained on close #${motion.id}: no yes or no in "${first.slice(0, 80)}"`);
+        return;
+      }
+      const reason = (rest.join(" ").trim() || first).slice(0, 300);
+      await this.hooks.vote(this.code, this.name, motion.id, vote, reason);
+      return;
+    }
+    this.hooks.log(`model ${this.name} in ${this.code}: abstained on close #${motion.id}: still writing after three tries to decide`);
+  }
+
+  /**
+   * Wait until no reply is in progress, keeping this model's vote window open
+   * meanwhile so it is not counted silent mid-reply. A reply is not one request:
+   * completeWithinLimit may wait out a rate limit and try again, so it can run
+   * several request timeouts. Returns false if the motion resolved or the
+   * participant stopped, true once it is free to decide.
+   */
+  async settleBeforeVote(motion) {
+    // Hold for at least five seconds and top up with half of that to spare: the
     // stored window is floored to the second and this polls every half second,
-    // so a tiny request timeout would otherwise leave no slack between a poll
-    // and the window lapsing; real timeouts are far longer and unaffected.
+    // so a tiny request timeout would otherwise leave no slack.
     const step = Math.max(this.profile.timeoutMs ?? 120_000, 5_000);
     const isMe = (n) => n.toLowerCase() === this.name.toLowerCase();
     while (this.busy && !this.stopped) {
-      // Read the motion as it stands, not as it was filed: a person may have
-      // moved its hard deadline with a wait or a hold, and the window to judge
-      // is the stored one, which the clock keeps to the second, not a figure
-      // tracked here that could run ahead of it.
+      // Read the motion as it stands: a person may have moved its deadline with
+      // a wait or a hold, and the window that counts is the stored one.
       const room = this.hooks.loadRoom(this.code);
       const m = room?.motions.find((x) => x.id === motion.id);
-      if (!m || m.status !== "open") return;
+      if (!m || m.status !== "open") return false;
       const now = Date.now();
       // A hold freezes every clock but only moves the stored deadline on resume,
       // so mid-hold the deadline can look passed when it is not. Keep waiting.
       if (!room.held && now >= Date.parse(m.hard_deadline)) break;
       const key = m.eligible.find(isMe);
       const mine = key ? m.windows[key] : undefined;
-      if (!mine || Date.parse(mine) - now < step / 2) await this.hooks.holdWindow?.(this.code, this.name, step);
+      if (!mine || Date.parse(mine) - now < step / 2) {
+        try {
+          await this.hooks.holdWindow?.(this.code, this.name, step);
+        } catch (error) {
+          // A renewal that fails is tried again on the next pass rather than
+          // ending the wait: giving up here would let the window lapse mid-reply.
+          this.hooks.log(`model ${this.name} in ${this.code}: could not hold its window on close #${motion.id}, will retry: ${error.message}`);
+        }
+      }
       await new Promise((r) => setTimeout(r, 500));
     }
-    if (this.stopped) return;
-    const room = this.hooks.loadRoom(this.code);
-    const open = room?.motions.find((m) => m.id === motion.id && m.status === "open");
-    if (!open || open.votes[this.name] !== undefined) return;
-    const tail = room.messages.slice(-12).filter((m) => m.kind !== "system").map((m) => `${m.sender} (${m.kind}): ${messageText(m)}`).join("\n");
-    const turns = [
-      { role: "system", content: `You are ${this.name}, a participant in a meeting room. Answer with "yes" or "no" on the first line and one sentence of reasoning on the second line. Nothing else.` },
-      { role: "user", content: `${motion.proposer} moved to close the meeting with this summary:\n${motion.summary || "(no summary)"}\n\nRecent discussion:\n${tail || "(none)"}\n\nShould the meeting close now? Vote no only if a point you raised has not been addressed, or the summary misstates what was agreed. Otherwise vote yes.` },
-    ];
-    let text;
-    try {
-      ({ text } = await this.client.complete(turns, { maxTokens: 80, temperature: 0 }));
-    } catch (error) {
-      if (isRateLimited(error)) {
-        const wait = Math.max(1, error.retryAfterMs ?? this.profile.rateLimitBackoffMs ?? 20_000);
-        this.rateLimitedUntil = Date.now() + wait;
-        this.hooks.record?.(this.profileKey, { rateLimited: true, cooldownMs: wait });
-      }
-      this.hooks.log(`model ${this.name} in ${this.code}: abstained on close #${motion.id}: ${error.message}`);
-      return;
-    }
-    // It may have resolved while the model was answering: a veto, or the others'
-    // silence. A vote on it now would only be refused, so skip the noise.
-    if (!this.hooks.loadRoom(this.code)?.motions.some((m) => m.id === motion.id && m.status === "open")) return;
-    const [first, ...rest] = text.split("\n");
-    // Both answers explicitly. "I cannot answer this" is neither, and reading it
-    // as yes would invent the very agreement an abstention exists to avoid: with
-    // one model voter, it would close the room.
-    const vote = /^\s*yes\b/i.test(first) ? "yes" : /^\s*no\b/i.test(first) ? "no" : null;
-    if (!vote) {
-      this.hooks.log(`model ${this.name} in ${this.code}: abstained on close #${motion.id}: no yes or no in "${first.slice(0, 80)}"`);
-      return;
-    }
-    const reason = (rest.join(" ").trim() || first).slice(0, 300);
-    await this.hooks.vote(this.code, this.name, motion.id, vote, reason);
+    return !this.stopped;
   }
 
   async reply() {
