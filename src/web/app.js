@@ -648,7 +648,11 @@ async function renderHarnesses(room) {
 }
 
 async function loadRoom(code) {
+  // Responses can arrive out of order (a slow poll after a fresh event refresh);
+  // only the latest request may update the page.
+  const seq = (state.loadSeq = (state.loadSeq || 0) + 1);
   const { room, invitation } = await api("GET", `/api/rooms/${code}`);
+  if (seq !== state.loadSeq) return;
   // Follow new messages only if the reader was already at the bottom; a reader
   // scrolled back through the transcript keeps their place across refreshes.
   const t = $("#transcript");

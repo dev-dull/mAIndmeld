@@ -616,6 +616,7 @@ export class ModelParticipant {
         // A room that closed, or a model removed or stopped, ends here for good;
         // a room switched to addressed-only just means not this turn.
         if (!now || now.status !== "open" || this.stopped || !now.participants.some((p) => p.name.toLowerCase() === this.name.toLowerCase())) this.stop();
+        else if (this.pendingAgain) this.schedule(); // an @mention that came in meanwhile still counts
         return;
       }
     } catch (error) {
