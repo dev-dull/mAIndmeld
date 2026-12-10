@@ -649,6 +649,10 @@ async function renderHarnesses(room) {
 
 async function loadRoom(code) {
   const { room, invitation } = await api("GET", `/api/rooms/${code}`);
+  // Follow new messages only if the reader was already at the bottom; a reader
+  // scrolled back through the transcript keeps their place across refreshes.
+  const t = $("#transcript");
+  const following = !t || t.scrollHeight - t.scrollTop - t.clientHeight < 40;
   state.room = room;
   state.invitation = invitation;
   renderRoomMeta(room);
@@ -658,7 +662,7 @@ async function loadRoom(code) {
   }
   renderProfiles(room).catch(() => {});
   for (const m of room.messages) renderMessage(m);
-  $("#transcript").scrollTop = $("#transcript").scrollHeight;
+  if (following) $("#transcript").scrollTop = $("#transcript").scrollHeight;
 }
 
 async function ensureJoined(code) {

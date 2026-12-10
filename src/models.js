@@ -201,6 +201,11 @@ function buildTurns(room, name, profile, size, loadImage) {
   return turns;
 }
 
+/** Whether name was @-mentioned in the last few messages since it last replied. */
+function isAddressed(room, name, sinceMs) {
+  return room.messages.slice(-5).some((m) => (m.mentions || []).some((n) => n.toLowerCase() === name.toLowerCase()) && Date.parse(m.created_at) >= sinceMs);
+}
+
 export class ModelParticipant {
   /**
    * @param {object} opts
@@ -583,10 +588,7 @@ export class ModelParticipant {
     // Nothing new from others since our last reply: stay quiet.
     const lastOther = [...room.messages].reverse().find((m) => m.kind !== "system" && m.kind !== "summary" && m.sender.toLowerCase() !== this.name.toLowerCase());
     if (!lastOther || Date.parse(lastOther.created_at) < this.lastReplyAt) return;
-    if (room.response_mode === "addressed_only") {
-      const addressed = room.messages.slice(-5).some((m) => (m.mentions || []).some((n) => n.toLowerCase() === this.name.toLowerCase()) && Date.parse(m.created_at) >= this.lastReplyAt);
-      if (!addressed) return;
-    }
+    if (room.response_mode === "addressed_only" && !isAddressed(room, this.name, this.lastReplyAt)) return;
 
     this.busy = true;
     this.repliesStarted = (this.repliesStarted ?? 0) + 1;
@@ -598,13 +600,32 @@ export class ModelParticipant {
     // nothing goes to the endpoint for a room that has closed, a participant
     // that has left or stopped, or a profile that has since been throttled.
     // A start that could not be saved at all still goes ahead (see markWriting).
-    const registered = await this.markWriting(true);
-    const now = registered ? this.hooks.loadRoom(this.code) : null;
-    const stillHere = now && now.status === "open" && !this.stopped && now.participants.some((p) => p.name.toLowerCase() === this.name.toLowerCase());
-    if (!stillHere) {
-      if (registered) await this.markWriting(false);
+    // Everything between taking busy and the request is inside this guard: a
+    // read that throws here must not leave the model busy forever, unable to
+    // reply again once storage recovers.
+    let now;
+    try {
+      const registered = await this.markWriting(true);
+      now = registered ? this.hooks.loadRoom(this.code) : null;
+      const stillWanted = now && now.status === "open" && !this.stopped
+        && now.participants.some((p) => p.name.toLowerCase() === this.name.toLowerCase())
+        && (now.response_mode !== "addressed_only" || isAddressed(now, this.name, this.lastReplyAt));
+      if (!stillWanted) {
+        if (registered) await this.markWriting(false);
+        this.busy = false;
+        // A room that closed, or a model removed or stopped, ends here for good;
+        // a room switched to addressed-only just means not this turn.
+        if (!now || now.status !== "open" || this.stopped || !now.participants.some((p) => p.name.toLowerCase() === this.name.toLowerCase())) this.stop();
+        return;
+      }
+    } catch (error) {
+      this.hooks.log(`model ${this.name} in ${this.code}: could not start a reply: ${error.message}`);
+      await this.markWriting(false);
       this.busy = false;
-      return this.stop();
+      // As after a reply: a trigger that came in meanwhile is honoured; no loop
+      // of retries against a store that is still failing.
+      if (this.pendingAgain && !this.stopped) this.schedule();
+      return;
     }
     // Admission last, so a refusal spends no slot and a cooldown set by another
     // room during the save is seen.
