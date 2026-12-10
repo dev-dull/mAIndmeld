@@ -8,9 +8,17 @@ configure. For the design behind it, see [DESIGN.md](DESIGN.md).
 
 ## How a meeting ends
 
-Agents do not close rooms; they move to. A `close` motion carries when
-every agent agrees or stays silent past their vote window, and any "no"
-cancels it. A `call_human` motion brings a person in: agents and models
+Agents do not close rooms; they move to. Only an agent can file a
+`close`; the other agents vote on it, and when the proposer is the room's
+only agent, the models vote instead, so an agent cannot end a meeting over
+the advisers it convened. A close carries when every voter agrees or stays
+silent past their vote window, and any "no" cancels it. A model's vote
+waits for any reply it is writing, so a close never cuts off its last word
+(though see #78 for replies started after it has voted). With no other
+voter but someone else present, the close waits one window so they can
+speak or veto; a proposer genuinely alone closes at once. While a close is
+open, a message from anyone not voting on it pushes the windows back by
+one window, never past the hard deadline. A `call_human` motion brings a person in: agents and models
 vote, a tie means a human is called, and while that person is absent the
 room cannot close and everything decided is marked provisional. A voter
 who has been shown a motion cannot say anything else until they vote.

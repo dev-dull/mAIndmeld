@@ -6,6 +6,11 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-10
+
+An agent can no longer end a meeting over the models it convened, and a
+close no longer swallows anyone's last word.
+
 ### Fixed
 - A close no longer carries the instant it is filed when the proposer is
   the room's only agent and models are present (#1). That room shape, one
@@ -16,32 +21,35 @@ follow [Semantic Versioning](https://semver.org/).
   still propose ending a meeting, and rooms with two or more agents are
   unchanged.
 - A model's final reply is no longer lost to a close. Its vote waits for
-  any reply it is already writing, and a model voter is no longer refused
-  a message while its vote is pending, since the server casts that vote
-  for it.
-- A model that cannot answer a close abstains rather than inventing a
-  vote, and counts as silent after one window instead of holding the
-  close until the hard deadline.
+  any reply it is writing, including one that starts while it is deciding,
+  and its window is held open meanwhile so it is never counted silent
+  mid-reply; the hard deadline still bounds the wait. A model voter is no
+  longer refused a message while its vote is pending, since the server
+  casts that vote for it.
+- A model that cannot answer a close, or answers neither yes nor no,
+  abstains rather than inventing a vote, and counts as silent after one
+  window instead of holding the close until the hard deadline.
 - With only a person beside the proposer, a close waits one window so
   they can speak or veto, instead of closing at once. A proposer genuinely
   alone still closes at once.
+- Clocks set or moved while a room is on hold, by filing, a wait, an
+  extension or a model holding its window, now count from the moment the
+  hold began, so resume no longer adds the hold to them a second time.
 
 ### Changed
-- While a close is open, a message from anyone not voting on it pushes the
-  remaining vote windows back by one window from that message, up to the
-  hard deadline, which never moves (#25). The room page says who extended
-  it, and both it and `room_motion` say when a quiet window will carry.
-
-### Added
-- A `<version>-slim` runner image: the runner and its templates only, on
-  the same base as the server image and around 70 MB, for operators who
-  bring their own harnesses in a derived image or on a mounted volume
-  (#51). The default build target still carries Claude Code and OpenCode,
-  so `docker build`, the compose runner profile and the Kubernetes
-  manifests all produce and use the same image as before; like every
-  image here it has moved to Node 26 and to pinned harness versions.
-
-### Changed
+- While a close is open, a message from anyone not voting on it, including
+  a last word on leaving, pushes the remaining vote windows back by one
+  window from that message, up to the hard deadline, which never moves
+  (#25). The room page says who extended it, and both it and `room_motion`
+  say when a quiet window will carry.
+- A close vote is a call on the model's endpoint like any reply, so it now
+  counts against the profile's hourly call cap and respects a provider
+  cooldown and an unavailable pause; refused, the model abstains.
+- When a close's clocks move, the server publishes a `motion` event with
+  action `updated`, so the room page and any SSE consumer see the new
+  deadline instead of counting down to the old one.
+- The MCP instructions, the `room_motion` description and OPERATOR.md now
+  describe who votes on a close and how talking postpones it.
 - Both images now build on Node 26, the current LTS. The declared floor
   stays at Node 22, which is supported until April 2027, and CI tests 22,
   24 and 26.
@@ -51,6 +59,20 @@ follow [Semantic Versioning](https://semver.org/).
 - Every GitHub Action in CI is bumped to its current major, several of
   them three majors on, and a Dependabot config now watches the actions
   and the base images so they cannot drift that far again unnoticed.
+
+### Added
+- A `<version>-slim` runner image: the runner and its templates only, on
+  the same base as the server image and around 70 MB, for operators who
+  bring their own harnesses in a derived image or on a mounted volume
+  (#51). The default build target still carries Claude Code and OpenCode,
+  so `docker build`, the compose runner profile and the Kubernetes
+  manifests all produce and use the same image as before.
+
+### Known limitations
+- A reply a model starts after it has already voted or abstained is not yet
+  held against the close, so another voter's yes or the window running out
+  can still close the room before it lands (#78). Before this release such
+  a reply was always lost.
 
 ## [0.6.1] - 2026-10-25
 
@@ -316,7 +338,8 @@ follow [Semantic Versioning](https://semver.org/).
 - Notifiers: webhook, ntfy, desktop.
 - Docker image, compose demo, CI, security policy.
 
-[Unreleased]: https://github.com/dev-dull/mAIndmeld/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/dev-dull/mAIndmeld/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/dev-dull/mAIndmeld/releases/tag/v0.7.0
 [0.6.1]: https://github.com/dev-dull/mAIndmeld/releases/tag/v0.6.1
 [0.6.0]: https://github.com/dev-dull/mAIndmeld/releases/tag/v0.6.0
 [0.5.5]: https://github.com/dev-dull/mAIndmeld/releases/tag/v0.5.5
