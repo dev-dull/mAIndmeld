@@ -485,3 +485,17 @@ test("a model paused as unavailable is not asked to vote on a close", async () =
   assert.equal(calls.complete, 0);
   assert.deepEqual(calls.votes, []);
 });
+
+test("a failed room read while waiting on a reply is retried, not the end of the wait", async () => {
+  // CodeRabbit's ninth pass: one throwing read rejected the whole wait.
+  let clearedAt = null;
+  const { mp, motion, calls } = await stubAdviser();
+  const load = mp.hooks.loadRoom;
+  let reads = 0;
+  mp.hooks.loadRoom = (code) => { reads += 1; if (reads === 1) throw new Error("EIO"); return load(code); };
+  mp.busy = true;
+  setTimeout(() => { clearedAt = Date.now(); mp.busy = false; }, 1200);
+  await mp.voteOnClose({ ...motion });
+  assert.ok(clearedAt !== null, "waited for the reply despite the failed read");
+  assert.equal(calls.votes.length, 1, "and voted after it");
+});

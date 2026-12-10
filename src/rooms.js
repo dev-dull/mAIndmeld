@@ -446,6 +446,16 @@ export function sendMessage(room, { sender, content, reply_to, attachment_id, ca
  * is plainly responsive, and counting it silent mid-sentence would close the
  * room on the very word #1 is about. Only a voter who has not yet voted is moved.
  */
+/**
+ * The time motion clocks are measured in: now, or while the room is held, the
+ * moment the hold began. resumeRoom shifts every motion clock by the hold's
+ * length, so a clock set mid-hold from the wall clock would come out that much
+ * too late.
+ */
+function frozenClock(room, nowMs) {
+  return room.held ? Date.parse(room.held.since) : nowMs;
+}
+
 export function extendVoterWindow(room, name, ms, nowMs = Date.now()) {
   let moved = false;
   for (const m of openMotions(room)) {
@@ -454,8 +464,7 @@ export function extendVoterWindow(room, name, ms, nowMs = Date.now()) {
     if (!voter || m.votes[voter] !== undefined) continue;
     // In the frozen frame while held, as extendCloseWindows does: resume adds the
     // whole hold, so a wall-clock renewal would come out that much too late.
-    const clock = room.held ? Date.parse(room.held.since) : nowMs;
-    const until = Math.min(clock + ms, Date.parse(m.hard_deadline));
+    const until = Math.min(frozenClock(room, nowMs) + ms, Date.parse(m.hard_deadline));
     if (!m.windows[voter] || Date.parse(m.windows[voter]) < until) {
       m.windows[voter] = iso(until);
       m.delivered_to[voter] ??= iso(nowMs);
@@ -480,7 +489,7 @@ export function extendCloseWindows(room, sender, nowMs = Date.now()) {
     // shifts them by its length, so judge and extend in that frozen frame: a
     // window with time left when the hold began is still live, and a message
     // mid-hold earns a full window from the resume.
-    const clock = room.held ? Date.parse(room.held.since) : nowMs;
+    const clock = frozenClock(room, nowMs);
     const until = Math.min(clock + room.clock_config.window_ms, hard);
     let moved = false;
     for (const [voter, end] of Object.entries(m.windows)) {
@@ -601,7 +610,7 @@ export function fileMotion(room, { type, proposer, reason, summary }, nowMs = Da
     reason: cleanText(reason, "reason", 1000, type === "call_human"),
     summary: type === "close" ? cleanText(summary, "summary", 10000, false) : null,
     filed_at: stamp,
-    hard_deadline: iso(nowMs + room.clock_config.hard_ms),
+    hard_deadline: iso(frozenClock(room, nowMs) + room.clock_config.hard_ms),
     eligible: votersFor(room, type, participant.name),
     votes: { [participant.name]: "yes" },
     delivered_to: { [participant.name]: stamp },
@@ -617,13 +626,13 @@ export function fileMotion(room, { type, proposer, reason, summary }, nowMs = Da
     for (const name of motion.eligible) {
       if (sameName(name, participant.name) || findParticipant(room, name)?.kind !== "model") continue;
       motion.delivered_to[name] = stamp;
-      motion.windows[name] = iso(nowMs + room.clock_config.window_ms);
+      motion.windows[name] = iso(frozenClock(room, nowMs) + room.clock_config.window_ms);
     }
     // No one else votes, but someone else is here (a person, by now): give them
     // one window to speak or veto rather than closing over them (#1, option 2).
     // A proposer genuinely alone still closes at once.
     if (motion.eligible.length === 1 && room.participants.length > 1) {
-      motion.quiet_until = iso(Math.min(nowMs + room.clock_config.window_ms, Date.parse(motion.hard_deadline)));
+      motion.quiet_until = iso(Math.min(frozenClock(room, nowMs) + room.clock_config.window_ms, Date.parse(motion.hard_deadline)));
     }
   }
   room.next_motion_id += 1;
@@ -731,7 +740,10 @@ const MAX_WAIT_S = 3600;
 export function waitRoom(room, { by, target, seconds }, nowMs = Date.now()) {
   const secs = Math.min(MAX_WAIT_S, Math.max(1, Math.floor(Number(seconds) || 300)));
   const ms = secs * 1000;
-  const later = (isoStr) => iso(Math.max(Date.parse(isoStr), nowMs) + ms);
+  // Motion clocks are frozen while held, so a wait added then counts from the
+  // frozen moment; resume shifts it with everything else.
+  const clock = frozenClock(room, nowMs);
+  const later = (isoStr) => iso(Math.max(Date.parse(isoStr), clock) + ms);
   if (target === "ingest") {
     room.ingest_grace_until = iso(Math.max(Date.parse(room.ingest_grace_until || 0), nowMs) + ms);
     addSystemMessage(room, `${by} asked to keep waiting ${secs}s for the summary.`, { action: "wait", target, seconds: secs }, nowMs);
@@ -743,7 +755,7 @@ export function waitRoom(room, { by, target, seconds }, nowMs = Date.now()) {
     for (const m of openMotions(room)) {
       const voter = m.eligible.find((n) => sameName(n, participant.name));
       if (!voter) continue;
-      m.windows[voter] = later(m.windows[voter] || iso(nowMs));
+      m.windows[voter] = later(m.windows[voter] || iso(clock));
       if (Date.parse(m.hard_deadline) < Date.parse(m.windows[voter])) m.hard_deadline = m.windows[voter];
     }
     addSystemMessage(room, `${by} gave ${participant.name} ${secs}s more.`, { action: "wait", target: participant.name, seconds: secs }, nowMs);

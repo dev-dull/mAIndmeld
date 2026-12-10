@@ -512,7 +512,16 @@ export class ModelParticipant {
     while (this.busy && !this.stopped) {
       // Read the motion as it stands: a person may have moved its deadline with
       // a wait or a hold, and the window that counts is the stored one.
-      const room = this.hooks.loadRoom(this.code);
+      let room;
+      try {
+        room = this.hooks.loadRoom(this.code);
+      } catch (error) {
+        // A failed read is retried, like a failed renewal; giving up would let
+        // the window lapse with the reply still in progress.
+        this.hooks.log(`model ${this.name} in ${this.code}: could not read the room while waiting on close #${motion.id}, will retry: ${error.message}`);
+        await new Promise((r) => setTimeout(r, 500));
+        continue;
+      }
       const m = room?.motions.find((x) => x.id === motion.id);
       if (!m || m.status !== "open") return false;
       const now = Date.now();
