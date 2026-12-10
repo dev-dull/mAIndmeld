@@ -395,14 +395,20 @@ export class ModelParticipant {
     // it from being counted silent mid-reply; the hard deadline, which never
     // moves, still bounds the whole thing.
     const step = this.profile.timeoutMs ?? 120_000;
-    const hard = Date.parse(motion.hard_deadline) || Infinity;
-    let heldUntil = 0;
-    while (this.busy && !this.stopped && Date.now() < hard) {
-      if (heldUntil - Date.now() < step / 2) {
-        await this.hooks.holdWindow?.(this.code, this.name, step);
-        heldUntil = Date.now() + step;
-      }
-      await new Promise((r) => setTimeout(r, 250));
+    const isMe = (n) => n.toLowerCase() === this.name.toLowerCase();
+    while (this.busy && !this.stopped) {
+      // Read the motion as it stands, not as it was filed: a person may have
+      // moved its hard deadline with a wait or a hold, and the window to judge
+      // is the stored one, which the clock keeps to the second, not a figure
+      // tracked here that could run ahead of it.
+      const m = this.hooks.loadRoom(this.code)?.motions.find((x) => x.id === motion.id);
+      if (!m || m.status !== "open") return;
+      const now = Date.now();
+      if (now >= Date.parse(m.hard_deadline)) break;
+      const key = m.eligible.find(isMe);
+      const mine = key ? m.windows[key] : undefined;
+      if (!mine || Date.parse(mine) - now < step / 2) await this.hooks.holdWindow?.(this.code, this.name, step);
+      await new Promise((r) => setTimeout(r, 500));
     }
     if (this.stopped) return;
     const room = this.hooks.loadRoom(this.code);

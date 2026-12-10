@@ -676,6 +676,28 @@ export function createApp(config = loadConfig()) {
     };
   }
 
+  /**
+   * Run a room change and, if it moved the clocks on an open close (a person or
+   * a model speaking, #25, or a model holding its window while it writes),
+   * publish the refreshed motion. The room page redraws its motion box on a
+   * motion event only, so without this it would count down to a deadline that
+   * no longer exists. Kept here, out of the pure domain module.
+   */
+  const closeClocks = (room) =>
+    new Map(rooms.openMotions(room).filter((m) => m.type === "close").map((m) => [m.id, JSON.stringify([m.windows, m.quiet_until])]));
+  async function withRoomPublishingClocks(code, fn) {
+    let moved = [];
+    const result = await withRoom(code, (room) => {
+      const before = closeClocks(room);
+      const out = fn(room);
+      const after = closeClocks(room);
+      moved = rooms.openMotions(room).filter((m) => before.has(m.id) && after.has(m.id) && before.get(m.id) !== after.get(m.id));
+      return out;
+    });
+    for (const m of moved) events.notify(code, { type: "motion", action: "updated", motion: rooms.motionView(m, null) });
+    return result;
+  }
+
   const modelHooks = {
     loadRoom: (code) => store.loadRoom(code),
     on: (code, fn) => events.on(code, fn),
@@ -683,7 +705,7 @@ export function createApp(config = loadConfig()) {
     record: recordProfile,
     allowCall,
     async post(code, name, text) {
-      const message = await withRoom(code, (room) => rooms.sendMessage(room, { sender: name, content: text }, config.limits.maxBodyBytes));
+      const message = await withRoomPublishingClocks(code, (room) => rooms.sendMessage(room, { sender: name, content: text }, config.limits.maxBodyBytes));
       events.notify(code, { type: "message", message });
     },
     async system(code, text) {
@@ -691,7 +713,7 @@ export function createApp(config = loadConfig()) {
       events.notify(code, { type: "message", message });
     },
     async holdWindow(code, name, ms) {
-      await withRoom(code, (room) => rooms.extendVoterWindow(room, name, ms));
+      await withRoomPublishingClocks(code, (room) => rooms.extendVoterWindow(room, name, ms));
     },
     async vote(code, name, id, vote, reason) {
       const { result: motion, room } = await mutateAndPublish(code, (room) => rooms.castVote(room, id, { name, vote, reason }));
@@ -833,14 +855,14 @@ export function createApp(config = loadConfig()) {
     },
 
     async leave(principal, code, body) {
-      const participant = await withRoom(code, (room) => rooms.leaveRoom(room, body.name || principal.name, body.message));
+      const participant = await withRoomPublishingClocks(code, (room) => rooms.leaveRoom(room, body.name || principal.name, body.message));
       events.notify(code, { type: "participant", action: "left", participant });
       return participant;
     },
 
     async send(principal, code, body) {
       limit(principal, "messages");
-      const message = await withRoom(code, (room) =>
+      const message = await withRoomPublishingClocks(code, (room) =>
         rooms.sendMessage(room, { sender: body.sender || principal.name, content: body.content, reply_to: body.reply_to, attachment_id: body.attachment_id, caption: body.caption }, config.limits.maxBodyBytes),
       );
       events.notify(code, { type: "message", message });
