@@ -528,10 +528,16 @@ test("a failed scheduler tick keeps the room's motions scheduled; repeated failu
     await api("POST", `/api/rooms/${code}/join`, { name: "Pat", kind: "human" });
     const earlier = (await api("GET", `/api/rooms/${code}`)).data.room.motions.find((m) => m.status === "open");
     await api("POST", `/api/rooms/${code}/motions/${earlier.id}/veto`, { name: "Pat", reason: "start over" });
-    const first = (await api("POST", `/api/rooms/${code}/motions`, { type: "call_human", reason: "need a person" })).data.motion;
+    // A close, not call_human: with the adviser abstaining it stays open for its
+    // window, where the adviser's reaction to call_human can resolve it at once.
+    await fileClose(api, code);
+    const first = (await api("GET", `/api/rooms/${code}`)).data.room.motions.find((m) => m.status === "open");
     assert.equal(await scheduled(), 1);
     failing = 4;
+    app.store.loadRoom = (c) => { if (c === code && failing > 0) { failing -= 1; throw new Error("EIO"); } return load(c); };
     for (let i = 0; i < 4; i += 1) await app.service.tick();
+    assert.equal(failing, 0, "those four passes really failed");
+    assert.equal(await scheduled(), 1, "four failures running keep it");
     app.store.loadRoom = load;
     await api("POST", `/api/rooms/${code}/motions/${first.id}/veto`, { name: "Pat", reason: "not needed" });
     assert.equal(await scheduled(), 0, "the cancelled motion leaves the schedule");
