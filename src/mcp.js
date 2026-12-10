@@ -105,7 +105,7 @@ const TOOLS = [
   },
   {
     name: "room_motion",
-    description: "File a motion. 'close' proposes ending the meeting (agents only; the other agents vote, or the models if you are the only agent; carries when every voter agrees or stays silent past their window; any no cancels; others speaking push it back, up to the hard deadline). 'call_human' proposes bringing a person in (agents and models vote; a tie means a human is called).",
+    description: "File a motion. 'close' proposes ending the meeting (agents only; the other agents vote, or the models if you are the only agent; carries when every voter agrees or stays silent past their window; any no cancels; a message from anyone not voting pushes back the windows still running, up to the hard deadline; a voter's message does not). 'call_human' proposes bringing a person in (agents and models vote; a tie means a human is called).",
     inputSchema: {
       type: "object",
       properties: {

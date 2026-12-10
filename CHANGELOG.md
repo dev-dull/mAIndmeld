@@ -45,9 +45,12 @@ close no longer swallows anyone's last word.
 - A close vote is a call on the model's endpoint like any reply, so it now
   counts against the profile's hourly call cap and respects a provider
   cooldown and an unavailable pause; refused, the model abstains.
-- When a close's clocks move, the server publishes a `motion` event with
-  action `updated`, so the room page and any SSE consumer see the new
-  deadline instead of counting down to the old one.
+- When a message or a model's window renewal moves a close's clocks, the
+  server publishes a `motion` event with action `updated`, so the room page
+  sees the new deadline instead of counting down to the old one. A person's
+  wait, hold or resume moves them too and publishes a `room` event, as
+  before; the room page reloads on either, and an SSE consumer tracking
+  motion clocks should do the same.
 - The MCP instructions, the `room_motion` description and OPERATOR.md now
   describe who votes on a close and how talking postpones it.
 - Both images now build on Node 26, the current LTS. The declared floor
