@@ -521,6 +521,32 @@ test("a failed scheduler tick keeps the room's motions scheduled; repeated failu
     for (let i = 0; i < 5; i += 1) await app.service.tick();
     assert.equal(await scheduled(), 0, "five failures running drop it");
     app.store.loadRoom = load;
+
+    // A room that fails a few passes and then leaves the schedule some other
+    // way, here a person cancelling its motion, must not carry that count to its
+    // next motion: one failure there would otherwise drop it.
+    await api("POST", `/api/rooms/${code}/join`, { name: "Pat", kind: "human" });
+    const earlier = (await api("GET", `/api/rooms/${code}`)).data.room.motions.find((m) => m.status === "open");
+    await api("POST", `/api/rooms/${code}/motions/${earlier.id}/veto`, { name: "Pat", reason: "start over" });
+    const first = (await api("POST", `/api/rooms/${code}/motions`, { type: "call_human", reason: "need a person" })).data.motion;
+    assert.equal(await scheduled(), 1);
+    failing = 4;
+    for (let i = 0; i < 4; i += 1) await app.service.tick();
+    app.store.loadRoom = load;
+    await api("POST", `/api/rooms/${code}/motions/${first.id}/veto`, { name: "Pat", reason: "not needed" });
+    assert.equal(await scheduled(), 0, "the cancelled motion leaves the schedule");
+    await fileClose(api, code);
+    assert.equal(await scheduled(), 1);
+    failing = 1;
+    app.store.loadRoom = (c) => { if (c === code && failing > 0) { failing -= 1; throw new Error("EIO"); } return load(c); };
+    await app.service.tick();
+    assert.equal(await scheduled(), 1, "one failure on the next motion keeps it: the old count was forgotten");
+
+    // A room that is gone is dropped at once.
+    app.store.loadRoom = (c) => (c === code ? null : load(c));
+    await app.service.tick();
+    assert.equal(await scheduled(), 0, "a vanished room is dropped on the first pass");
+    app.store.loadRoom = load;
   }, { windowSeconds: 30 });
 });
 

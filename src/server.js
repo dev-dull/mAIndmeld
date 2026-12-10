@@ -200,6 +200,11 @@ export function createApp(config = loadConfig()) {
   const motionRooms = new Set(); // rooms with an open motion, for the scheduler
   const motionTickFailures = new Map(); // room code -> consecutive failed ticks
   const MOTION_TICK_FAILURES_MAX = 5;
+  /** Stop scheduling a room's motions, forgetting any failures, so a later motion starts afresh. */
+  const unscheduleMotions = (code) => {
+    motionRooms.delete(code);
+    motionTickFailures.delete(code);
+  };
   const abandonCandidates = new Set(); // open rooms an agent or model created that nobody else has joined
   const closingRooms = new Set(); // rooms in `closing`, watched for the maximum age
   const pendingIngests = new Set(); // rooms whose ingest gave up and awaits a retry
@@ -551,7 +556,7 @@ export function createApp(config = loadConfig()) {
       return;
     }
     if (action !== "resolved") events.notify(code, { type: "motion", action: "resolved", motion: rooms.motionView(motion, null) });
-    if (!rooms.openMotions(room).length) motionRooms.delete(code);
+    if (!rooms.openMotions(room).length) unscheduleMotions(code);
     events.notify(code, { type: "room", room: rooms.summarizeRoom(room) });
     log(`motion #${motion.id} (${motion.type}) in ${code} ${motion.status} ${motion.outcome?.how}`);
     if (room.status !== "open") afterClose(code, room);
@@ -1026,7 +1031,7 @@ export function createApp(config = loadConfig()) {
         return rooms.closeRoom(room, { by, kind: "human", summary: body.summary, how: "direct" });
       });
       if (changed) {
-        motionRooms.delete(code);
+        unscheduleMotions(code);
         events.notify(code, { type: "room", room: rooms.summarizeRoom(room) });
         log(`room ${code} ${room.status} by ${principal.name}`);
         afterClose(code, room);
@@ -1212,7 +1217,7 @@ export function createApp(config = loadConfig()) {
           });
           if (result !== "keep") abandonCandidates.delete(code);
           if (result === "abandoned") {
-            motionRooms.delete(code);
+            unscheduleMotions(code);
             endLaunchesFor(code, "room abandoned").catch((e) => log(`launches ${code}: ${e.message}`));
             events.notify(code, { type: "room", room: rooms.summarizeRoom(room) });
             abandoned.push(code);
@@ -1235,7 +1240,7 @@ export function createApp(config = loadConfig()) {
             resolved.push({ code, id: m.id, status: m.status, how: m.outcome.how });
           }
           motionTickFailures.delete(code);
-          if (!rooms.openMotions(room).length) motionRooms.delete(code);
+          if (!rooms.openMotions(room).length) unscheduleMotions(code);
         } catch (error) {
           // A transient read or save failure must not leave an open motion
           // unscheduled until a restart: keep the room and try again next tick.
@@ -1243,8 +1248,7 @@ export function createApp(config = loadConfig()) {
           const failures = (motionTickFailures.get(code) ?? 0) + 1;
           const gone = error.status === 404;
           if (gone || failures >= MOTION_TICK_FAILURES_MAX) {
-            motionRooms.delete(code);
-            motionTickFailures.delete(code);
+            unscheduleMotions(code);
             log(`tick ${code}: ${error.message}; ${gone ? "room is gone" : `failed ${failures} ticks running`}, no longer scheduling its motions`);
           } else {
             motionTickFailures.set(code, failures);

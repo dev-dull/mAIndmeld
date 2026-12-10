@@ -470,13 +470,6 @@ export class ModelParticipant {
     await this.settleBeforeVote(motion);
   }
 
-  /**
-   * Wait until no reply is in progress, keeping this model's vote window open
-   * meanwhile so it is not counted silent mid-reply. A reply is not one request:
-   * completeWithinLimit may wait out a rate limit and try again, so it can run
-   * several request timeouts. Returns false if the motion resolved or the
-   * participant stopped, true once it is free to decide.
-   */
   /** Record in the room that this model is, or is no longer, writing a reply; never throws. */
   async markWriting(on) {
     try {
@@ -517,6 +510,13 @@ export class ModelParticipant {
     if (!mine || Date.parse(mine) - now < this.holdStepMs / 2) await this.holdOwnWindow(motion);
   }
 
+  /**
+   * Wait until no reply is in progress, keeping this model's vote window open
+   * meanwhile so it is not counted silent mid-reply. A reply is not one request:
+   * completeWithinLimit may wait out a rate limit and try again, so it can run
+   * several request timeouts. Returns false if the motion resolved or the
+   * participant stopped, true once it is free to decide.
+   */
   async settleBeforeVote(motion) {
     while (this.busy && !this.stopped) {
       // Read the motion as it stands: a person may have moved its deadline with
