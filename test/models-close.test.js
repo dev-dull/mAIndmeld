@@ -693,3 +693,30 @@ test("#78: admission is checked after registering, so a refusal spends nothing a
   assert.equal(s.calls.complete, 0);
   assert.equal(s.mp.busy, false);
 });
+
+test("#78: a failed read after registering releases the model, and it replies once storage recovers", async () => {
+  // CodeRabbit's fifth pass: the reload sat outside the try/finally, so a thrown
+  // read left the model busy for good, its mark stored, every trigger ignored.
+  const marks = [];
+  const s = await replyingAdviser(async (_c, _n, on) => { marks.push(on); return true; });
+  const load = s.mp.hooks.loadRoom;
+  let reads = 0;
+  s.mp.hooks.loadRoom = (c) => { reads += 1; if (reads === 2) throw new Error("EIO"); return load(c); };
+  await s.mp.reply();
+  assert.equal(s.mp.busy, false, "released");
+  assert.deepEqual(marks, [true, false], "and its mark cleared");
+  assert.equal(s.calls.complete, 0);
+  await s.mp.reply();
+  assert.equal(s.calls.complete, 1, "the next trigger replies normally");
+});
+
+test("#78: a room switched to addressed-only during registration is re-checked before the request", async () => {
+  const s = await replyingAdviser(async (_c, _n, on) => {
+    if (on) s.mp.hooks.loadRoom().response_mode = "addressed_only"; // switched meanwhile; M is not addressed
+    return true;
+  });
+  await s.mp.reply();
+  assert.equal(s.calls.complete, 0, "no request for an unaddressed turn");
+  assert.equal(s.mp.stopped, false, "not the end of the model, just this turn");
+  assert.equal(s.mp.busy, false);
+});
