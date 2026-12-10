@@ -8,7 +8,8 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [0.7.1] - 2026-12-10
 
-A close now waits for every model that is still writing a reply.
+An automatic close now waits, up to its hard deadline, for any model still
+writing a reply.
 
 ### Fixed
 - A close no longer carries while any model participant is writing a reply
