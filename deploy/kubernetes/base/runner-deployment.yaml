@@ -34,7 +34,7 @@ spec:
           # templates only, about 70 MB, with no harness of its own. Only do
           # that where the harnesses come from a mounted volume or a derived
           # image, or every launch will fail to find its binary.
-          image: ghcr.io/dev-dull/maindmeld-runner:0.7.0@sha256:eb95690104e349d3e2461e8d98bdaf2e04f0fe8a622e7ab5f75df3fd5bbbacf0
+          image: ghcr.io/dev-dull/maindmeld-runner:0.7.1@sha256:d8d0d402c350718cdfb71ce295e4b67fd6c4526f80a3a5b73b9fe55e3cbd8b9c
           imagePullPolicy: IfNotPresent
           env:
             - name: MAINDMELD_RUNNER_CONFIG
