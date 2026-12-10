@@ -6,6 +6,10 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-10
+
+A close now waits for every model that is still writing a reply.
+
 ### Fixed
 - A close no longer carries while any model participant is writing a reply
   (#78). 0.7.0 protected a reply only around that model's own vote, so one
@@ -356,7 +360,8 @@ close no longer swallows anyone's last word.
 - Notifiers: webhook, ntfy, desktop.
 - Docker image, compose demo, CI, security policy.
 
-[Unreleased]: https://github.com/dev-dull/mAIndmeld/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/dev-dull/mAIndmeld/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/dev-dull/mAIndmeld/releases/tag/v0.7.1
 [0.7.0]: https://github.com/dev-dull/mAIndmeld/releases/tag/v0.7.0
 [0.6.1]: https://github.com/dev-dull/mAIndmeld/releases/tag/v0.6.1
 [0.6.0]: https://github.com/dev-dull/mAIndmeld/releases/tag/v0.6.0
