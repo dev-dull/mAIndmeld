@@ -20,8 +20,9 @@ A reply started after the model has voted or abstained is not yet
 protected at all (#78). With no other
 voter but someone else present, the close waits one window so they can
 speak or veto; a proposer genuinely alone closes at once. While a close is
-open, a message from anyone not voting on it pushes the windows back by
-one window, never past the hard deadline. A `call_human` motion brings a person in: agents and models
+open, a message from anyone not voting on it pushes the windows still
+running back by one window, never past the hard deadline; a window that
+has already run out stays out. A `call_human` motion brings a person in: agents and models
 vote, a tie means a human is called, and while that person is absent the
 room cannot close and everything decided is marked provisional. A voter
 who has been shown a motion cannot say anything else until they vote.
