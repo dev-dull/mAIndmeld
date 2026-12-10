@@ -392,3 +392,16 @@ test("a wait or a hold carries the quiet window with every other clock", () => {
   rooms.resumeRoom(room, "h0", sec(80));
   assert.equal(at(motion.quiet_until), T0 + WIN + 300_000 + 60_000, "shifted by the held minute");
 });
+
+test("#25: a last word on leaving pushes a close back too; a voter's departure does not", () => {
+  const room = setup({ models: 1, humans: 1 });
+  const { motion } = rooms.fileMotion(room, { type: "close", proposer: "a", summary: "done" }, T0);
+  rooms.deliverMotions(room, "b", T0);
+  rooms.leaveRoom(room, "h0", "One more thing before I go.", sec(100));
+  assert.equal(at(motion.windows.b), sec(100) + WIN, "the person's parting message extended b");
+  assert.equal(motion.extended.by, "h0");
+  // Leaving without a word is not talk, and moves nothing.
+  const before = motion.windows.b;
+  rooms.leaveRoom(room, "m0", null, sec(150));
+  assert.equal(motion.windows.b, before);
+});

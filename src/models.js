@@ -387,14 +387,23 @@ export class ModelParticipant {
    * runs out, so it can neither block the close nor wave it through early.
    */
   async voteOnClose(motion) {
-    // Bounded by the request timeout, not the vote window: a reply either lands
-    // or errors within it, and a slow model's timeout can exceed the window (a
-    // local 35B at 240 s against a 120 s window), which would otherwise see it
-    // counted silent and the room closed on the reply it was still writing.
-    const replyMs = this.profile.timeoutMs ?? 120_000;
-    if (this.busy) await this.hooks.holdWindow?.(this.code, this.name, replyMs);
-    const deadline = Date.now() + replyMs;
-    while (this.busy && !this.stopped && Date.now() < deadline) await new Promise((r) => setTimeout(r, 250));
+    // Wait for the reply in progress to settle, not for any timer. A reply is
+    // not one request: completeWithinLimit may wait out a rate limit and try
+    // again, so it can run several request timeouts plus the waits between
+    // them, and a slow local model's single timeout already exceeds the default
+    // window. Holding the window in steps for as long as the model is busy keeps
+    // it from being counted silent mid-reply; the hard deadline, which never
+    // moves, still bounds the whole thing.
+    const step = this.profile.timeoutMs ?? 120_000;
+    const hard = Date.parse(motion.hard_deadline) || Infinity;
+    let heldUntil = 0;
+    while (this.busy && !this.stopped && Date.now() < hard) {
+      if (heldUntil - Date.now() < step / 2) {
+        await this.hooks.holdWindow?.(this.code, this.name, step);
+        heldUntil = Date.now() + step;
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
     if (this.stopped) return;
     const room = this.hooks.loadRoom(this.code);
     const open = room?.motions.find((m) => m.id === motion.id && m.status === "open");
@@ -420,7 +429,14 @@ export class ModelParticipant {
     // silence. A vote on it now would only be refused, so skip the noise.
     if (!this.hooks.loadRoom(this.code)?.motions.some((m) => m.id === motion.id && m.status === "open")) return;
     const [first, ...rest] = text.split("\n");
-    const vote = /^\s*no\b/i.test(first) ? "no" : "yes";
+    // Both answers explicitly. "I cannot answer this" is neither, and reading it
+    // as yes would invent the very agreement an abstention exists to avoid: with
+    // one model voter, it would close the room.
+    const vote = /^\s*yes\b/i.test(first) ? "yes" : /^\s*no\b/i.test(first) ? "no" : null;
+    if (!vote) {
+      this.hooks.log(`model ${this.name} in ${this.code}: abstained on close #${motion.id}: no yes or no in "${first.slice(0, 80)}"`);
+      return;
+    }
     const reason = (rest.join(" ").trim() || first).slice(0, 300);
     await this.hooks.vote(this.code, this.name, motion.id, vote, reason);
   }

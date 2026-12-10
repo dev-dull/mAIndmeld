@@ -13,7 +13,7 @@ import { tmpDataDir } from "./helpers.js";
 
 /** A model endpoint whose answers, and whose speed, the test controls. */
 async function endpoint() {
-  const state = { closeVote: "yes", fail: false, replyDelayMs: 0, log: [] };
+  const state = { closeVote: "yes", fail: false, replyDelayMs: 0, rateLimitReplyOnceSeconds: 0, log: [] };
   const server = http.createServer(async (req, res) => {
     let raw = "";
     for await (const c of req) raw += c;
@@ -25,9 +25,17 @@ async function endpoint() {
       res.writeHead(500, { "content-type": "application/json" });
       return res.end("{}");
     }
+    if (!isClose && state.rateLimitReplyOnceSeconds) {
+      const seconds = state.rateLimitReplyOnceSeconds;
+      state.rateLimitReplyOnceSeconds = 0;
+      res.writeHead(429, { "content-type": "application/json", "retry-after": String(seconds) });
+      return res.end(JSON.stringify({ error: { message: "rate limit" } }));
+    }
     if (!isClose && state.replyDelayMs) await new Promise((r) => setTimeout(r, state.replyDelayMs));
     const content = isClose
-      ? state.closeVote === "no" ? "no\nMy point about retries has not been addressed." : "yes\nNothing left to add."
+      ? state.closeVote === "no" ? "no\nMy point about retries has not been addressed."
+        : state.closeVote === "neither" ? "I cannot answer this question."
+        : "yes\nNothing left to add."
       : "Here is my final point about retries.";
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content } }] }));
@@ -166,4 +174,37 @@ test("extendVoterWindow holds only an unvoted voter, and never past the hard dea
   assert.equal(motion.windows.m1, before);
   rooms.extendVoterWindow(room, "m0", 60 * 60_000, T0);
   assert.equal(motion.windows.m0, motion.hard_deadline, "capped at the hard deadline");
+});
+
+test("an answer that is neither yes nor no is an abstention, not an invented agreement", async () => {
+  await withRoom(async ({ api, room, waitFor, code, ep, app }) => {
+    ep.state.closeVote = "neither";
+    await fileClose(api, code);
+    assert.ok(await waitFor(() => ep.state.log.some((e) => e.kind === "vote")), "it was asked");
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal((await room(code)).motions[0].votes.Adviser, undefined, "no vote was invented from the non-answer");
+    assert.equal((await room(code)).status, "open", "so it did not close the room at once");
+    await new Promise((r) => setTimeout(r, 2100));
+    await app.service.tick();
+    assert.equal((await room(code)).motions[0].outcome.how, "silence", "it waited out the window instead");
+  });
+});
+
+test("a reply that outlives one request timeout, by waiting out a rate limit, still lands before the vote", async () => {
+  // CodeRabbit's case: a reply is not one request. Here it is refused once with
+  // Retry-After: 4, then answered after 2 s, so it runs about 6 s against a 5 s
+  // request timeout and a 1 s vote window.
+  await withRoom(async ({ api, room, waitFor, code, ep }) => {
+    ep.state.rateLimitReplyOnceSeconds = 4;
+    ep.state.replyDelayMs = 2000;
+    await api("POST", `/api/rooms/${code}/messages`, { sender: "dev", content: "Adviser, one final sentence please?" });
+    assert.ok(await waitFor(() => ep.state.log.some((e) => e.kind === "reply")), "the reply is in flight");
+    await fileClose(api, code);
+    assert.ok(await waitFor(async () => (await room(code)).status === "closed", 20_000));
+    const r = await room(code);
+    const reply = r.messages.find((m) => m.sender === "Adviser" && /final point/.test(m.content));
+    assert.ok(reply, "the reply survived its own retry");
+    const vote = r.messages.find((m) => /Adviser voted yes/.test(m.content));
+    assert.ok(vote && reply.id < vote.id, "and landed before the vote");
+  }, { windowSeconds: 1 });
 });
