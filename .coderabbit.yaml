@@ -1,0 +1,90 @@
+# CodeRabbit review configuration. Schema:
+# https://coderabbit.ai/integrations/schema.v2.json
+#
+# Reviews run on every non-draft pull request. What makes them worth having
+# here is that they know this repository's rules, which live in
+# CONTRIBUTING.md and DESIGN.md, so those are fed in below.
+
+language: en-US
+tone_instructions: >-
+  Be brief and specific. Address the code and the evidence, not the author.
+  Say why a finding matters. Skip praise and do not restate the diff.
+
+reviews:
+  profile: chill
+  high_level_summary: true
+  poem: false
+
+  auto_review:
+    enabled: true
+    drafts: false
+
+  # Never approve. In this project a model proposes and a person decides, and
+  # that includes merging; a bot approval would be a model deciding.
+  auto_approvals:
+    enabled: false
+
+  pre_merge_checks:
+    # This codebase documents where it matters rather than everywhere, so a
+    # docstring coverage warning would fire on nearly every pull request.
+    docstrings:
+      mode: "off"
+
+  tools:
+    # The repository has its own dependency-free lint (scripts/lint.js), run in
+    # CI. An unconfigured JS linter would review against a style it never chose.
+    eslint:
+      enabled: false
+    biome:
+      enabled: false
+
+  path_instructions:
+    - path: "src/**"
+      instructions: |
+        House rules from CONTRIBUTING.md; flag a change that breaks one.
+        - No runtime dependencies. The server, CLI and web UI use only what
+          Node ships; a new dependency needs a stated reason.
+        - Every room mutation goes through the per-room queue in
+          src/server.js, and no `await` sits between loading a room and
+          saving it.
+        - Secrets never touch disk. Profiles name environment variables;
+          tokens are stored hashed.
+        - Anything a model decides is a proposal until a person applies it.
+          Watch for code that lets a model, the sweep or the summarizer act
+          on the record without a person.
+        - The domain modules, src/rooms.js, src/kb.js, src/search.js and
+          src/sweep.js, stay pure: no I/O beyond the store, and they take a
+          clock argument wherever time matters so tests can control it. Flag
+          Date.now() or new Date() used directly where a clock argument
+          exists.
+    - path: "src/web/**"
+      instructions: |
+        Vanilla browser code with no build step and no framework. Every value
+        rendered into HTML must pass through esc(); flag any interpolation
+        into innerHTML that does not.
+    - path: "test/**"
+      instructions: |
+        Tests use node:test, start their own server on an ephemeral port, and
+        never call a live model. A fix should come with a test that fails
+        without it.
+    - path: "DESIGN.md"
+      instructions: |
+        DESIGN.md is the record of decisions. A change that contradicts a
+        numbered decision must amend it and say why, not silently override it.
+    - path: ".github/workflows/**"
+      instructions: |
+        Public repository holding secrets. Third-party actions are pinned by
+        commit; permissions start empty and are granted per job; never use
+        pull_request_target or workflow_run to run code from a fork.
+    - path: "Dockerfile*"
+      instructions: |
+        Images run unprivileged, never receive the Docker socket, and pin
+        what they install so a build is reproducible.
+
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - CONTRIBUTING.md
+      - DESIGN.md
+      - SECURITY.md
