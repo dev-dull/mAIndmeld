@@ -394,7 +394,11 @@ export class ModelParticipant {
     // window. Holding the window in steps for as long as the model is busy keeps
     // it from being counted silent mid-reply; the hard deadline, which never
     // moves, still bounds the whole thing.
-    const step = this.profile.timeoutMs ?? 120_000;
+    // Hold for at least five seconds and top up with half of that to spare. The
+    // stored window is floored to the second and this polls every half second,
+    // so a tiny request timeout would otherwise leave no slack between a poll
+    // and the window lapsing; real timeouts are far longer and unaffected.
+    const step = Math.max(this.profile.timeoutMs ?? 120_000, 5_000);
     const isMe = (n) => n.toLowerCase() === this.name.toLowerCase();
     while (this.busy && !this.stopped) {
       // Read the motion as it stands, not as it was filed: a person may have
