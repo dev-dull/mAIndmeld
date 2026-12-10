@@ -452,7 +452,10 @@ export function extendVoterWindow(room, name, ms, nowMs = Date.now()) {
     if (m.type !== "close") continue;
     const voter = m.eligible.find((n) => sameName(n, name));
     if (!voter || m.votes[voter] !== undefined) continue;
-    const until = Math.min(nowMs + ms, Date.parse(m.hard_deadline));
+    // In the frozen frame while held, as extendCloseWindows does: resume adds the
+    // whole hold, so a wall-clock renewal would come out that much too late.
+    const clock = room.held ? Date.parse(room.held.since) : nowMs;
+    const until = Math.min(clock + ms, Date.parse(m.hard_deadline));
     if (!m.windows[voter] || Date.parse(m.windows[voter]) < until) {
       m.windows[voter] = iso(until);
       m.delivered_to[voter] ??= iso(nowMs);
