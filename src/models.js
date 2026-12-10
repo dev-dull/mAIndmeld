@@ -341,7 +341,9 @@ export class ModelParticipant {
         await new Promise((r) => setTimeout(r, wait));
         if (this.stopped) throw error;
         const fresh = this.hooks.loadRoom(this.code);
-        if (!fresh || fresh.status !== "open") throw error;
+        // Not for a room that closed, nor for a model that has left it: the
+        // retry would send messages written after it was gone.
+        if (!fresh || fresh.status !== "open" || !fresh.participants.some((p) => p.name.toLowerCase() === this.name.toLowerCase())) throw error;
         room = fresh; // the transcript moved on while we waited
       }
     }

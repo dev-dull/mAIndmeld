@@ -578,3 +578,16 @@ test("#78: refreshing a stale record counts as a change, so the page is told; th
   const { motion } = rooms.fileMotion(room, { type: "close", proposer: "a", summary: "done" }, T0 + 2000);
   assert.deepEqual(rooms.motionView(motion, null, room, T0 + 3000).writing, ["m0"], "judged by the clock given");
 });
+
+test("#78: a model that leaves mid-reply no longer holds a close open", () => {
+  const room = setup({ models: 1 });
+  rooms.setWriting(room, "m0", true, sec(1));
+  const { motion } = rooms.fileMotion(room, { type: "close", proposer: "a", summary: "done" }, sec(2));
+  rooms.castVote(room, motion.id, { name: "b", vote: "yes" }, sec(3));
+  rooms.castVote(room, motion.id, { name: "c", vote: "yes" }, sec(4));
+  assert.equal(motion.status, "open");
+  rooms.leaveRoom(room, "m0", null, sec(5));
+  assert.deepEqual(rooms.writers(room, sec(5)), []);
+  rooms.evaluate(room, motion.id, sec(5));
+  assert.equal(motion.status, "carried");
+});

@@ -364,6 +364,8 @@ export function leaveRoom(room, name, finalMessage, nowMs = Date.now()) {
     extendCloseWindows(room, participant.name, nowMs);
   }
   room.participants = room.participants.filter((p) => p !== participant);
+  // Whatever it was writing will never be posted, so it holds no close open.
+  setWriting(room, participant.name, false, nowMs);
   addSystemMessage(room, `${participant.name} left.`, null, nowMs);
   recomputeHumanPresent(room);
   return participant;

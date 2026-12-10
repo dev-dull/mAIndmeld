@@ -735,3 +735,16 @@ test("#78: an @mention that arrives while a rejected turn is registering still g
   assert.equal(s.calls.complete, 0);
   assert.equal(scheduled, 1, "the mention is followed up");
 });
+
+test("#78: a reply waiting out a rate limit does not retry once its model has left", async () => {
+  const s = await replyingAdviser(async () => true);
+  s.mp.client = {
+    complete: async () => {
+      s.calls.complete += 1;
+      s.mp.hooks.loadRoom().participants = [{ name: "dev", kind: "agent" }]; // it leaves during the wait
+      throw Object.assign(new Error("rate limited"), { status: 429, retryAfterMs: 50 });
+    },
+  };
+  await s.mp.reply();
+  assert.equal(s.calls.complete, 1, "no second request carrying messages from after it left");
+});
