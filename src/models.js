@@ -413,6 +413,7 @@ export class ModelParticipant {
         { role: "user", content: `${motion.proposer} moved to close the meeting with this summary:\n${motion.summary || "(no summary)"}\n\nRecent discussion:\n${tail || "(none)"}\n\nShould the meeting close now? Vote no only if a point you raised has not been addressed, or the summary misstates what was agreed. Otherwise vote yes.` },
       ];
       let text;
+      const repliesBefore = this.repliesStarted ?? 0;
       try {
         ({ text } = await this.client.complete(turns, { maxTokens: 80, temperature: 0 }));
       } catch (error) {
@@ -424,8 +425,10 @@ export class ModelParticipant {
         this.hooks.log(`model ${this.name} in ${this.code}: abstained on close #${motion.id}: ${error.message}`);
         return;
       }
-      // A reply that began while it was deciding comes first; then decide again.
-      if (this.busy) continue;
+      // A reply that began while it was deciding comes first; then decide again,
+      // on a transcript that includes it. Count replies rather than test busy, so
+      // one that started and finished during the request is not missed.
+      if (this.busy || (this.repliesStarted ?? 0) !== repliesBefore) continue;
       // It may have resolved while the model was answering: a veto, or the
       // others' silence. A vote on it now would only be refused.
       if (!this.hooks.loadRoom(this.code)?.motions.some((m) => m.id === motion.id && m.status === "open")) return;
@@ -526,6 +529,7 @@ export class ModelParticipant {
       return;
     }
     this.busy = true;
+    this.repliesStarted = (this.repliesStarted ?? 0) + 1;
     this.pendingAgain = false;
     try {
       const { text, ms } = await this.completeWithinLimit(room);
