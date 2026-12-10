@@ -458,3 +458,30 @@ test("a failed ballot still protects a reply that started during it, and a faili
   assert.ok(holds >= 2, "and kept renewing after the ballot failed");
   assert.deepEqual(calls.votes, [], "still an abstention");
 });
+
+test("after the third decision the model abstains, but still protects a reply in progress until it lands", async () => {
+  // CodeRabbit's eighth pass: the cap ended the worker with a reply still running.
+  let clearedAt = null;
+  const { mp, motion, calls } = await stubAdviser({
+    complete: async (model, c) => {
+      model.busy = true; // every ballot overlaps a new reply
+      model.repliesStarted = (model.repliesStarted ?? 0) + 1;
+      if (c.complete < 3) model.busy = false;
+      else setTimeout(() => { clearedAt = Date.now(); model.busy = false; }, 1500);
+      return { text: "yes\nNothing to add.", ms: 1 };
+    },
+  });
+  await mp.voteOnClose({ ...motion });
+  assert.equal(calls.complete, 3, "no fourth ballot");
+  assert.deepEqual(calls.votes, [], "an abstention");
+  assert.ok(clearedAt !== null && Date.now() >= clearedAt, "the worker stayed until the third reply landed");
+});
+
+test("a model paused as unavailable is not asked to vote on a close", async () => {
+  // From the eighth pass's summary: the ballot ignored the failure pause.
+  const { mp, motion, calls } = await stubAdviser();
+  mp.pausedUntil = Date.now() + 600_000;
+  await mp.voteOnClose({ ...motion });
+  assert.equal(calls.complete, 0);
+  assert.deepEqual(calls.votes, []);
+});

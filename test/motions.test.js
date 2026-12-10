@@ -426,3 +426,14 @@ test("#25: a message during a hold extends in the frozen clock, so it earns a fu
   rooms.sendMessage(lapsed, { sender: "h0", content: "Too late?" }, sec(150));
   assert.equal(at(m2.quiet_until), sec(90), "not revived");
 });
+
+test("a model's window renewal during a hold uses the frozen clock, so resume does not double it", () => {
+  // CodeRabbit's case: hold at 100, renew for 120 s at 300, resume at 400. The
+  // window should end at 520, not 720.
+  const room = advisers({ models: 1 });
+  const { motion } = rooms.fileMotion(room, { type: "close", proposer: "dev", summary: "done" }, T0);
+  rooms.holdRoom(room, "dev", sec(100));
+  rooms.extendVoterWindow(room, "m0", WIN, sec(300));
+  rooms.resumeRoom(room, "dev", sec(400));
+  assert.equal(at(motion.windows.m0), sec(520), "120 s from the resume, not 320");
+});

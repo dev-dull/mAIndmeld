@@ -401,6 +401,11 @@ export class ModelParticipant {
       // A close vote is a real call on an endpoint other rooms share, so it goes
       // through the same admission as a reply: the hourly cap and any provider
       // cooldown. Refused, it abstains; its window then runs out as silence.
+      // Nor while the server has paused this participant as unavailable.
+      if (Date.now() < this.pausedUntil) {
+        this.hooks.log(`model ${this.name} in ${this.code}: abstained on close #${motion.id}: paused as unavailable`);
+        return;
+      }
       const allowed = this.hooks.allowCall ? this.hooks.allowCall(this.profileKey) : true;
       const allow = typeof allowed === "object" ? allowed : { ok: allowed };
       if (!allow.ok) {
@@ -461,6 +466,8 @@ export class ModelParticipant {
       return;
     }
     this.hooks.log(`model ${this.name} in ${this.code}: abstained on close #${motion.id}: still writing after three tries to decide`);
+    // No fourth ballot, but the reply in progress keeps its window until it lands.
+    await this.settleBeforeVote(motion);
   }
 
   /**
@@ -489,8 +496,13 @@ export class ModelParticipant {
   }
 
   /** Hold the stored window again once less than half a step of it is left. */
-  async renewIfLapsing(motion, m = this.hooks.loadRoom(this.code)?.motions.find((x) => x.id === motion.id), now = Date.now()) {
+  async renewIfLapsing(motion) {
+    const room = this.hooks.loadRoom(this.code);
+    const m = room?.motions.find((x) => x.id === motion.id);
     if (!m || m.status !== "open") return;
+    // Windows are stored in the frozen frame while held; judge them there too,
+    // or every pass of a long hold would look lapsing and rewrite the room.
+    const now = room.held ? Date.parse(room.held.since) : Date.now();
     const key = m.eligible.find((n) => n.toLowerCase() === this.name.toLowerCase());
     const mine = key ? m.windows[key] : undefined;
     if (!mine || Date.parse(mine) - now < this.holdStepMs / 2) await this.holdOwnWindow(motion);
@@ -509,7 +521,7 @@ export class ModelParticipant {
       if (!room.held && now >= Date.parse(m.hard_deadline)) break;
       // A renewal that fails is tried again on the next pass rather than ending
       // the wait: giving up here would let the window lapse mid-reply.
-      await this.renewIfLapsing(motion, m, now);
+      await this.renewIfLapsing(motion);
       await new Promise((r) => setTimeout(r, 500));
     }
     return !this.stopped;
