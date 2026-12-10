@@ -225,6 +225,16 @@ writing, so a close cannot swallow its last word, and models are exempt
 from the rule that a delivered voter must vote before sending (section
 6.5), since the server casts their vote and there is nothing to force.
 
+Beyond its own vote, no close carries while any model participant is writing
+a reply, whoever it is and however it voted (#78). The room records who is
+writing (`writing`, set when a reply starts and cleared once it has posted or
+failed), and the evaluator waits on it for every carrying path: by votes, by
+silence, and by a quiet window. A "no" still cancels at once and a person can
+still carry or veto directly, since neither swallows anything; `call_human` is
+unaffected. The hard deadline bounds the wait, a record twice the hard
+deadline old is ignored as a finish that was never recorded, and a restart
+clears them all, since no reply survives one.
+
 If the proposer is still the only voter but someone else is present, which
 by then means a person, the close does not carry at once: it waits one
 window (`quiet_until`), so the person can speak or veto. A proposer

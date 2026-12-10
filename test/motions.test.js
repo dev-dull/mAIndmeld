@@ -456,3 +456,96 @@ test("clocks set during a hold, by filing or by a wait, count from the frozen mo
   rooms.resumeRoom(waited, "h0", sec(400));
   assert.equal(at(b.quiet_until), sec(480));
 });
+
+// ---- #78: a close waits while anyone is writing a reply ----
+
+test("#78: a model that voted yes and is writing again holds the close until its reply lands", () => {
+  const room = advisers();
+  const { motion } = rooms.fileMotion(room, { type: "close", proposer: "dev", summary: "done" }, T0);
+  rooms.castVote(room, motion.id, { name: "m0", vote: "yes" }, sec(5));
+  rooms.setWriting(room, "m0", true, sec(6)); // m0 starts another reply after agreeing
+  rooms.castVote(room, motion.id, { name: "m1", vote: "yes" }, sec(7));
+  assert.equal(motion.status, "open", "everyone agreed, but m0 is still writing");
+  rooms.setWriting(room, "m0", false, sec(20));
+  assert.ok(rooms.evaluate(room, motion.id, sec(20)));
+  assert.equal(motion.status, "carried");
+  assert.equal(motion.outcome.how, "votes");
+});
+
+test("#78: a model writing after its window lapsed keeps the close from carrying by silence", () => {
+  const room = advisers({ models: 1 });
+  const { motion } = rooms.fileMotion(room, { type: "close", proposer: "dev", summary: "done" }, T0);
+  rooms.setWriting(room, "m0", true, sec(100)); // it abstained earlier; now it replies
+  assert.equal(rooms.evaluate(room, motion.id, sec(130)), null, "window passed at 120, but it is writing");
+  rooms.setWriting(room, "m0", false, sec(150));
+  rooms.evaluate(room, motion.id, sec(150));
+  assert.equal(motion.status, "carried");
+  assert.equal(motion.outcome.how, "silence");
+});
+
+test("#78: in a room of agents, a model that does not vote still holds the close while it writes", () => {
+  const room = setup({ models: 1 });
+  const { motion } = rooms.fileMotion(room, { type: "close", proposer: "a", summary: "done" }, T0);
+  rooms.setWriting(room, "m0", true, sec(1));
+  rooms.castVote(room, motion.id, { name: "b", vote: "yes" }, sec(2));
+  rooms.castVote(room, motion.id, { name: "c", vote: "yes" }, sec(3));
+  assert.equal(motion.status, "open");
+  rooms.setWriting(room, "m0", false, sec(9));
+  rooms.evaluate(room, motion.id, sec(9));
+  assert.equal(motion.status, "carried");
+});
+
+test("#78: a no still cancels while someone writes, and the hard deadline still carries", () => {
+  const vetoed = advisers();
+  const a = rooms.fileMotion(vetoed, { type: "close", proposer: "dev", summary: "done" }, T0).motion;
+  rooms.setWriting(vetoed, "m0", true, sec(1));
+  rooms.castVote(vetoed, a.id, { name: "m1", vote: "no", reason: "my point is open" }, sec(2));
+  assert.equal(a.status, "cancelled", "cancelling swallows nothing, so it does not wait");
+
+  const late = advisers();
+  const b = rooms.fileMotion(late, { type: "close", proposer: "dev", summary: "done" }, T0).motion;
+  rooms.setWriting(late, "m0", true, sec(1));
+  assert.equal(rooms.evaluate(late, b.id, at(b.hard_deadline) - 1000), null, "just before the deadline it waits");
+  rooms.evaluate(late, b.id, at(b.hard_deadline));
+  assert.equal(b.status, "carried", "at the deadline it carries though m0 is still writing");
+});
+
+test("#78: a writing record twice the hard deadline old is ignored, so a lost finish cannot hold every later close", () => {
+  const room = advisers({ models: 1 });
+  rooms.setWriting(room, "m0", true, T0);
+  const later = T0 + 2 * room.clock_config.hard_ms + 1000;
+  const { motion } = rooms.fileMotion(room, { type: "close", proposer: "dev", summary: "done" }, later);
+  rooms.castVote(room, motion.id, { name: "m0", vote: "yes" }, later + 1000);
+  assert.equal(motion.status, "carried");
+  assert.deepEqual(rooms.writers(room, later), []);
+});
+
+test("#78: setWriting is case-insensitive and idempotent", () => {
+  const room = advisers({ models: 1 });
+  assert.equal(rooms.setWriting(room, "m0", true, T0), true);
+  assert.equal(rooms.setWriting(room, "M0", true, T0), false);
+  assert.equal(rooms.setWriting(room, "M0", false, T0), true);
+  assert.equal(rooms.setWriting(room, "m0", false, T0), false);
+});
+
+test("#78: a person's carry is not held by a writer, and call_human ignores writers", () => {
+  const room = advisers({ models: 1, humans: 1 });
+  const { motion } = rooms.fileMotion(room, { type: "close", proposer: "dev", summary: "done" }, T0);
+  rooms.setWriting(room, "m0", true, sec(1));
+  rooms.overrideMotion(room, motion.id, { by: "h0", outcome: "carry" }, sec(2));
+  assert.equal(motion.status, "carried", "a person can end it at once, by choice");
+
+  const asked = advisers({ models: 1 });
+  rooms.setWriting(asked, "m0", true, sec(1));
+  const call = rooms.fileMotion(asked, { type: "call_human", proposer: "dev", reason: "need a person" }, sec(2)).motion;
+  rooms.castVote(asked, call.id, { name: "m0", vote: "yes" }, sec(3));
+  assert.equal(call.status, "carried", "calling a person swallows no reply, so it does not wait");
+});
+
+test("#78: the motion view names who an open close is waiting on to finish writing", () => {
+  const room = advisers({ models: 1 });
+  const { motion } = rooms.fileMotion(room, { type: "close", proposer: "dev", summary: "done" }, T0);
+  rooms.setWriting(room, "m0", true, Date.now());
+  assert.deepEqual(rooms.motionView(motion, null, room).writing, ["m0"]);
+  assert.equal(rooms.motionView(motion, null).writing, undefined, "only when the room is given");
+});
