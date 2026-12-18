@@ -62,6 +62,23 @@ test("parseCookies handles empty and messy headers", () => {
   assert.equal(c.get("b"), " x");
 });
 
+test("parseCookies keeps malformed foreign cookie values raw", () => {
+  const c = parseCookies("foreign=50%; bad=%zz; mm_session=abc");
+  assert.equal(c.get("foreign"), "50%");
+  assert.equal(c.get("bad"), "%zz");
+  assert.equal(c.get("mm_session"), "abc");
+});
+
+test("authenticate ignores a malformed foreign cookie and still reads the session", () => {
+  const { auth } = fresh();
+  auth.createToken("agent");
+  const id = auth.createSession("agent", "Ana");
+  const p = auth.authenticate({ headers: { cookie: `foreign=50%; mm_session=${id}` } });
+  assert.equal(p.kind, "session");
+  assert.equal(p.name, "Ana");
+  assert.equal(auth.authenticate({ headers: { cookie: "foreign=50%" } }), null);
+});
+
 test("expiring and scoped tokens: verified within scope and time, listed with both, revoked by room, swept when expired", () => {
   const dir = tmpDataDir();
   try {
