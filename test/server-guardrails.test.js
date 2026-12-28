@@ -36,12 +36,16 @@ test("a room an agent opened and nobody joined is abandoned after the window; jo
     assert.ok(Date.now() - started < 2500, "setup took too long for this test's window; raise abandon_after_seconds");
     let tick = await s.app.service.tick();
     assert.deepEqual(tick.abandoned, [], "not before the window");
+    // The creator listens while it waits; abandoning the room drops that presence (#88).
+    await s.req("GET", `/api/rooms/${lonely}/messages?name=bot&wait=1`);
+    assert.ok(s.app.presence.rooms.has(lonely));
     await new Promise((r) => setTimeout(r, Math.max(0, 3400 - (Date.now() - started))));
     tick = await s.app.service.tick();
     assert.deepEqual(tick.abandoned, [lonely]);
     const room = await get(s, lonely);
     assert.equal(room.status, "abandoned");
     assert.equal(room.closed_by.how, "abandoned");
+    assert.equal(s.app.presence.rooms.has(lonely), false);
     assert.match(room.messages.at(-1).content, /marked abandoned/);
     assert.equal((await get(s, joined)).status, "open");
     assert.equal((await get(s, human)).status, "open");

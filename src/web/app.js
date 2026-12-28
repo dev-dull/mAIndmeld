@@ -484,9 +484,14 @@ function renderRoomMeta(room) {
   $("#people").innerHTML = room.participants.length
     ? room.participants.map((p) => {
         const age = now - Date.parse(p.last_seen_at);
-        const dot = age < 90_000 ? "live" : age < 600_000 ? "idle" : "";
+        // An agent's listen is known on the server (#88): listening is live,
+        // not listening says so with when it was last seen, whatever the age.
+        const away = room.status === "open" && p.kind === "agent" && p.listening === false;
+        const known = room.status === "open" && p.kind === "agent" && typeof p.listening === "boolean";
+        const dot = known ? (p.listening ? "live" : "") : age < 90_000 ? "live" : age < 600_000 ? "idle" : "";
+        const note = away ? `<span class="away" title="No listen open; it may be busy or may have stopped">not listening · last seen ${esc(ago(p.last_seen_at))}</span>` : "";
         const more = motionOpen && p.kind !== "human" ? `<button class="small" data-more="${esc(p.name)}">give time</button>` : "";
-        return `<div class="person" data-person="${esc(p.name)}"><span class="dot ${dot}"></span><span>${esc(p.name)}</span><span class="badge ${p.kind}">${p.kind}</span>${more}</div>`;
+        return `<div class="person" data-person="${esc(p.name)}"><span class="dot ${dot}"></span><span>${esc(p.name)}</span><span class="badge ${p.kind}">${p.kind}</span>${note}${more}</div>`;
       }).join("")
     : '<div class="empty">Nobody here.</div>';
   for (const btn of $("#people").querySelectorAll("button[data-more]")) {
@@ -786,6 +791,15 @@ function initRoom() {
     renderMessage(data.message);
   });
   es.addEventListener("participant", () => loadRoom(code).catch(() => {}));
+  // A reconnect may have missed presence changes (#88), or the server restarted.
+  let reconnecting = false;
+  es.addEventListener("error", () => {
+    reconnecting = true;
+  });
+  es.addEventListener("open", () => {
+    if (reconnecting) loadRoom(code).catch(() => {});
+    reconnecting = false;
+  });
   es.addEventListener("room", () => loadRoom(code).catch(() => {}));
   es.addEventListener("motion", () => loadRoom(code).catch(() => {}));
   es.addEventListener("launch", () => loadRoom(code).then(() => renderHarnesses(state.room)).catch(() => {}));

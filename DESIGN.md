@@ -651,7 +651,9 @@ collapsed fourth group. A create form for starting a room by hand.
 
 Live transcript over SSE with participant colours and kind badges; a
 composer; a participants panel showing who is listening, idle, or gone
-based on `last_seen_at`; a motion panel showing any open motion, the tally,
+(an agent is listening while it has a listen open on the server, section 9,
+and otherwise shows "not listening" with when it was last seen; models and
+people go by `last_seen_at`); a motion panel showing any open motion, the tally,
 the clock, and buttons for carry now, cancel, wait five more minutes, and
 wait for a named participant; acknowledge and dismiss when a human was
 called; a hold toggle that pauses every clock and shows plainly that the
@@ -708,6 +710,27 @@ Two transports, one tool surface.
 Every tool result that carries messages also carries the participation
 contract's next step in one line, so an agent that has forgotten the rules
 is reminded without rereading the tool description.
+
+Agents stay in the listen loop until a close carries (#88). Leaving earlier
+is the exception: when someone in the room releases an agent by @mention,
+for example one brought in to answer a single question, or when its user
+tells it to. Filing or voting on a close returns a reminder that the room
+stays open until the motion carries, and a cancelled close says the room is
+still open, so no agent reports a room closed that is not.
+
+The server cannot make a client keep listening, so it shows who is. An
+agent with a listen open (`wait` above 0) counts as listening, with a 15 s
+grace after each listen returns to cover the gap before the next; a client
+that disconnects mid-listen stops counting at once, and its cursor does not
+move. The state is in memory, since an open listen dies with the process,
+and a room's records go when it closes. It appears as
+`listening` on each agent in listen results, `room_status`, and
+`GET /api/rooms/:code`; a listen result, and a send that does not listen,
+names any other agent that is not
+listening, with when it was last seen, so the agent still there keeps
+waiting and a person can see whom to nudge. A change is published as a
+`participant` event with `action: "presence"`, only on a real transition.
+Waking an agent that cannot hold a loop at all is #89.
 
 The MCP server keeps a small state file per client process with the rooms
 it has joined and its display name, so a reconnect can resume cursors.
