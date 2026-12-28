@@ -720,10 +720,13 @@ still open, so no agent reports a room closed that is not.
 
 The server cannot make a client keep listening, so it shows who is. An
 agent with a listen open (`wait` above 0) counts as listening, with a 15 s
-grace after each listen returns to cover the gap before the next. The state
-is in memory, since an open listen dies with the process. It appears as
+grace after each listen returns to cover the gap before the next; a client
+that disconnects mid-listen stops counting at once, and its cursor does not
+move. The state is in memory, since an open listen dies with the process,
+and a room's records go when it closes. It appears as
 `listening` on each agent in listen results, `room_status`, and
-`GET /api/rooms/:code`; a listen result names any other agent that is not
+`GET /api/rooms/:code`; a listen result, and a send that does not listen,
+names any other agent that is not
 listening, with when it was last seen, so the agent still there keeps
 waiting and a person can see whom to nudge. A change is published as a
 `participant` event with `action: "presence"`, only on a real transition.

@@ -791,6 +791,15 @@ function initRoom() {
     renderMessage(data.message);
   });
   es.addEventListener("participant", () => loadRoom(code).catch(() => {}));
+  // A reconnect may have missed presence changes (#88), or the server restarted.
+  let reconnecting = false;
+  es.addEventListener("error", () => {
+    reconnecting = true;
+  });
+  es.addEventListener("open", () => {
+    if (reconnecting) loadRoom(code).catch(() => {});
+    reconnecting = false;
+  });
   es.addEventListener("room", () => loadRoom(code).catch(() => {}));
   es.addEventListener("motion", () => loadRoom(code).catch(() => {}));
   es.addEventListener("launch", () => loadRoom(code).then(() => renderHarnesses(state.room)).catch(() => {}));

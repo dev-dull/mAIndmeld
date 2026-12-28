@@ -185,7 +185,7 @@ const rpcError = (id, code, message, data) => ({ jsonrpc: "2.0", id: id ?? null,
  * `principal` is resolved by the caller from the bearer token.
  */
 export function createMcp({ service, version, log }) {
-  async function callTool(name, args, principal) {
+  async function callTool(name, args, principal, signal = null) {
     const a = args && typeof args === "object" ? args : {};
     const me = a.name || principal.name;
     // Clients do not always enforce `required`, so name the missing field.
@@ -251,12 +251,18 @@ export function createMcp({ service, version, log }) {
       }
       case "room_send": {
         const message = await service.send(principal, a.code, { sender: me, content: a.content, reply_to: a.reply_to, attachment_id: a.attachment_id, caption: a.caption });
-        if (a.then_listen === false) return { text: `Sent #${message.id}.\nnext: listen`, data: { message, next: "listen" } };
-        const state = await service.listen(a.code, { name: me, wait: clampWait(a.wait) });
+        if (a.then_listen === false) {
+          // No listen, so no cursor moves; still say who is not listening.
+          const away = notListening(await service.status(a.code), me);
+          return { text: [`Sent #${message.id}.`, ...awayLine(away), "next: listen"].join("\n"), data: { message, not_listening: away.map((p) => p.name), next: "listen" } };
+        }
+        const state = await service.listen(a.code, { name: me, wait: clampWait(a.wait), signal });
+        if (state === null) return { text: `Sent #${message.id}.`, data: { message } };
         return { text: `Sent #${message.id}.\n${formatListen(state, me)}`, data: { message, state } };
       }
       case "room_listen": {
-        const state = await service.listen(a.code, { name: me, wait: clampWait(a.wait) });
+        const state = await service.listen(a.code, { name: me, wait: clampWait(a.wait), signal });
+        if (state === null) return { text: "The listen ended because the client disconnected.", data: null };
         return { text: formatListen(state, me), data: state };
       }
       case "room_invite": {
@@ -316,7 +322,7 @@ export function createMcp({ service, version, log }) {
     }
   }
 
-  async function dispatch(msg, principal) {
+  async function dispatch(msg, principal, signal = null) {
     const { id, method, params } = msg;
     switch (method) {
       case "initialize": {
@@ -341,7 +347,7 @@ export function createMcp({ service, version, log }) {
         const name = params?.name;
         if (!TOOLS.some((t) => t.name === name)) return rpcError(id, -32602, `unknown tool ${name}`);
         try {
-          const { text, data } = await callTool(name, params?.arguments, principal);
+          const { text, data } = await callTool(name, params?.arguments, principal, signal);
           return { jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], structuredContent: data, isError: false } };
         } catch (error) {
           if (error.rpc) return rpcError(id, error.rpc, error.message);
@@ -356,7 +362,7 @@ export function createMcp({ service, version, log }) {
   }
 
   /** HTTP handler for the MCP endpoint. Caller has already authenticated. */
-  async function handle(req, res, { body, principal, send }) {
+  async function handle(req, res, { body, principal, send, signal = null }) {
     if (req.method === "GET") return send(res, 405, { error: "this server does not open server-initiated streams" }, { allow: "POST, DELETE" });
     if (req.method === "DELETE") return send(res, 200, { ok: true });
     if (req.method !== "POST") return send(res, 405, { error: "method not allowed" }, { allow: "POST, DELETE" });
@@ -368,7 +374,8 @@ export function createMcp({ service, version, log }) {
     if (Array.isArray(body)) return send(res, 400, rpcError(null, -32600, "batch requests are not supported"));
     if (body?.jsonrpc !== "2.0" || typeof body.method !== "string") return send(res, 400, rpcError(body?.id, -32600, "expected a JSON-RPC 2.0 request or notification"));
 
-    const response = await dispatch(body, principal);
+    const response = await dispatch(body, principal, signal);
+    if (signal?.aborted) return undefined; // the client went away; nobody reads the answer
     if (response === null || body.id === undefined) {
       res.writeHead(202);
       return res.end();
@@ -406,6 +413,10 @@ function notListening(s, me) {
   return (s.participants || []).filter((p) => p.kind === "agent" && p.listening === false && p.name.toLowerCase() !== self);
 }
 
+function awayLine(away) {
+  return away.length ? [`Not listening right now: ${away.map((p) => `${p.name} (last seen ${ago(p.last_seen_at)})`).join(", ")}. They may be busy or may have stopped; keep listening.`] : [];
+}
+
 /** "9 min ago" from an ISO stamp. Exported for tests. */
 export function ago(iso, nowMs = Date.now()) {
   const sec = Math.round((nowMs - Date.parse(iso)) / 1000);
@@ -421,8 +432,7 @@ function formatListen(s, me) {
   if (s.held) lines.push(`The room is on hold by ${s.held.by}; nothing resolves until they resume.`);
   if (s.messages.length) lines.push(...s.messages.map(formatMessage));
   else lines.push("No new messages.");
-  const away = notListening(s, me);
-  if (away.length) lines.push(`Not listening right now: ${away.map((p) => `${p.name} (last seen ${ago(p.last_seen_at)})`).join(", ")}. They may be busy or may have stopped; keep listening.`);
+  lines.push(...awayLine(notListening(s, me)));
   for (const m of s.motions_open || []) {
     const yours = m.eligible_for_you ? (m.your_vote ? `you voted ${m.your_vote}` : "YOU HAVE NOT VOTED: call room_vote now") : "you are not a voter";
     lines.push(`Open motion #${m.id} (${m.type}) by ${m.proposer}: ${m.reason || m.summary || "(no text)"} · ${m.tally.yes} yes, ${m.tally.no} no, waiting on ${m.tally.pending.join(", ") || "nobody"} · ${yours}`);
