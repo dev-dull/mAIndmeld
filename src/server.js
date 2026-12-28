@@ -86,8 +86,6 @@ export function createApp(config = loadConfig()) {
         open = false;
       }
       if (open) events.notify(code, { type: "participant", action: "presence", participant: { name, listening } });
-      // A closed room's last listener has gone quiet: nothing more to track there.
-      else if (!listening) presence.drop(code);
     },
   });
   const limiter = new RateLimiter();
@@ -397,12 +395,23 @@ export function createApp(config = loadConfig()) {
   }
 
   /** Called whenever a room leaves `open`; starts ingest for rooms that entered `closing`. */
+  /** Aborts if the client goes away before the response is written. */
+  function disconnectSignal(res) {
+    const controller = new AbortController();
+    res.on("close", () => {
+      if (!res.writableFinished) controller.abort();
+    });
+    return controller.signal;
+  }
+
   function afterClose(code, room) {
     if (room.status === "closing") {
       closingRooms.add(code);
       enqueueIngest(code);
     }
     if (room.status !== "open") endLaunchesFor(code, "room closed").catch((e) => log(`launches ${code}: ${e.message}`));
+    // Nobody listens in a closed room; a listen still returning finds no record.
+    if (room.status !== "open") presence.drop(code);
   }
 
   // ---- runners and launches (DESIGN.md 7.4): the server holds intent and observed facts, nothing else ----
@@ -967,7 +976,12 @@ export function createApp(config = loadConfig()) {
     },
 
     /** Long-poll. With `name`, advances that participant's cursor. */
-    async listen(code, { name, wait = 0, after = null }) {
+    /**
+     * `signal` aborts when the client disconnects (#88): the listen stops
+     * counting as listening at once, and returns null without advancing the
+     * cursor or delivering motions, since nobody will read the answer.
+     */
+    async listen(code, { name, wait = 0, after = null, signal = null }) {
       const maxWait = Math.min(config.limits.maxWaitSeconds, Math.max(0, Number(wait) || 0));
       const explicitAfter = after === null || after === undefined ? null : Math.max(0, Number(after) || 0);
 
@@ -995,15 +1009,28 @@ export function createApp(config = loadConfig()) {
       const deadline = Date.now() + maxWait * 1000;
       // An agent waiting here is listening; one that only polls (wait 0) is not.
       const stopListening = participant?.kind === "agent" && maxWait > 0 && room.status === "open" ? presence.start(code, participant.name) : null;
+      let onAbort = null;
+      const aborted = signal ? new Promise((resolve) => {
+        onAbort = () => {
+          stopListening?.();
+          resolve();
+        };
+        if (signal.aborted) onAbort();
+        else signal.addEventListener("abort", onAbort, { once: true });
+      }) : null;
       try {
-        while (!worthWaking(room, messages, participant) && Date.now() < deadline) {
-          await events.waitForChange(code, Math.ceil((deadline - Date.now()) / 1000));
+        while (!signal?.aborted && !worthWaking(room, messages, participant) && Date.now() < deadline) {
+          const change = events.waitForChange(code, Math.ceil((deadline - Date.now()) / 1000));
+          await (aborted ? Promise.race([change, aborted]) : change);
+          if (signal?.aborted) break;
           room = loadOr404(code);
           ({ participant, messages } = snapshot(room));
         }
       } finally {
+        if (onAbort) signal.removeEventListener("abort", onAbort);
         stopListening?.();
       }
+      if (signal?.aborted) return null;
 
       let cursor = explicitAfter ?? 0;
       if (participant) {
@@ -1730,7 +1757,9 @@ export function createApp(config = loadConfig()) {
         name: url.searchParams.get("name"),
         wait: url.searchParams.get("wait") || 0,
         after: url.searchParams.has("after") ? url.searchParams.get("after") : null,
+        signal: disconnectSignal(res),
       });
+      if (state === null) return undefined; // the client went away
       return send(res, 200, state);
     }
 
@@ -1795,7 +1824,7 @@ export function createApp(config = loadConfig()) {
     if (req.headers.origin && !originAllowed(req)) throw new HttpError(403, `origin ${req.headers.origin} is not this server's public origin`);
     const principal = requireAuth(req);
     const body = req.method === "POST" ? await readBody(req) : null;
-    return mcp.handle(req, res, { body, principal, send });
+    return mcp.handle(req, res, { body, principal, send, signal: disconnectSignal(res) });
   }
 
   // ---- static ----

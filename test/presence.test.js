@@ -136,18 +136,51 @@ test("presence changes reach the room's event stream, and a leaver is forgotten"
   }
 });
 
-test("a closed room's presence is dropped once its last listener goes quiet", async () => {
+test("closing a room drops its presence, including agents that had already gone quiet", async () => {
   const created = await call("room_create", { title: "Presence cleanup", name: "c1" });
   const code = created.structuredContent.code;
   await call("room_join", { code, name: "c2" });
+  await call("room_listen", { code, name: "c1", wait: 1 });
+  await sleep(120); // c1 is past its grace: a record with no timer, no transition left to come
+  assert.equal(s.app.presence.isListening(code, "c1"), false);
   const open = call("room_listen", { code, name: "c2", wait: 5 });
   await sleep(80);
   assert.ok(s.app.presence.rooms.has(code));
   await call("room_motion", { code, type: "close", summary: "Done.", name: "c1" });
   await open; // woken by the motion
   await call("room_vote", { code, motion_id: 1, vote: "yes", name: "c2" });
+  assert.equal(s.app.presence.rooms.has(code), false, "dropped when the close carries");
   await sleep(150);
-  assert.equal(s.app.presence.rooms.has(code), false);
+  assert.equal(s.app.presence.rooms.has(code), false, "and the returning listen does not recreate it");
+});
+
+test("sending without a listen still names agents that are not listening, without moving the cursor", async () => {
+  const created = await call("room_create", { title: "Send presence", name: "s1" });
+  const code = created.structuredContent.code;
+  await call("room_join", { code, name: "s2" });
+  const sent = await call("room_send", { code, name: "s1", content: "ping", then_listen: false });
+  assert.match(sent.content[0].text, /^Sent #\d+\.\nNot listening right now: s2 \(last seen \d+ s ago\)\. They may be busy or may have stopped; keep listening\.\nnext: listen$/);
+  assert.deepEqual(sent.structuredContent.not_listening, ["s2"]);
+  const heard = await call("room_listen", { code, name: "s2", wait: 0 });
+  assert.equal(heard.structuredContent.messages.length, 1, "s2 still has the message to read");
+});
+
+test("a client that disconnects mid-listen stops counting as listening and its cursor stays put", async () => {
+  const created = await call("room_create", { title: "Disconnect", name: "d1" });
+  const code = created.structuredContent.code;
+  await call("room_join", { code, name: "d2" });
+  await call("room_send", { code, name: "d1", content: "unread", then_listen: false });
+  const before = s.app.store.loadRoom(code).participants.find((p) => p.name === "d2").cursor;
+  // d2 has an unread message, so a listen would return at once; wait on an explicit cursor past it instead.
+  const controller = new AbortController();
+  const pending = fetch(`${s.base}/api/rooms/${code}/messages?name=d2&wait=20&after=999`, { headers: { authorization: `Bearer ${s.token}` }, signal: controller.signal }).catch(() => null);
+  await sleep(100);
+  assert.equal(s.app.presence.isListening(code, "d2"), true);
+  controller.abort();
+  await pending;
+  await sleep(150); // past the 50 ms grace, far short of the 20 s wait
+  assert.equal(s.app.presence.isListening(code, "d2"), false);
+  assert.equal(s.app.store.loadRoom(code).participants.find((p) => p.name === "d2").cursor, before);
 });
 
 test("motion and vote results say the room stays open until a close carries", async () => {
