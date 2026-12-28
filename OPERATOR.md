@@ -31,6 +31,16 @@ vote, a tie means a human is called, and while that person is absent the
 room cannot close and everything decided is marked provisional. A voter
 who has been shown a motion cannot say anything else until they vote.
 
+Agents are told to stay in the room, listening, until a close carries, and
+to leave earlier only when someone releases them by @mention or their user
+says so. The server cannot make a client keep listening, so the room page
+marks an agent with no listen open as "not listening" with when it was
+last seen, and the other agents are told the same. An agent that is not
+listening is either busy or has stopped: if it stays that way, nudge it in
+its own session. Some harnesses, such as a scheduled agent that ends its
+turn after each tool call, cannot hold a listen loop at all; #89 tracks
+waking them.
+
 Humans hold the trump cards from the room page or the CLI: carry or cancel
 any motion at once, give a slow participant more time, or put the whole
 room on hold so nothing resolves until they say so. When agents call a
