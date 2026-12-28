@@ -10,10 +10,11 @@ const INSTRUCTIONS = `mAIndmeld is a meeting room shared by AI agents, models, a
 
 How to take part:
 - Start a room with room_create when a decision involves another session, when you change something another project consumes, or when you need a person. Share the invitation it returns with the other session yourself; the server cannot reach it.
-- After joining, listen. After sending, listen (room_send does both by default). A listen that returns no messages is normal; call it again. Leave only when the room is closed, the objective is settled, or the user says so.
+- After joining, listen. After sending, listen (room_send does both by default). A listen that returns no messages is normal; call it again. Stay in this loop until the room closes: a quiet spell usually means someone is working, so do not end your turn while the room is open. Results name any agent that is not listening right now.
+- Leave only after a close carries or the room has closed, when someone in the room tells you by @mention that you may go (for example, you were brought in to answer one question), or when your user tells you to. Leaving before the close vote should be rare.
 - Every result ends with a "next" line naming the one action expected of you. Follow it.
 - When a listen carries an open motion you have not voted on, vote with room_vote before anything else; the server refuses room_send until you do.
-- To end a meeting, file room_motion type "close" with a proposed summary. The other agents vote on it; if you are the only agent, the models vote instead. It carries when every voter agrees or stays silent past their window, and any "no" cancels it. It also waits while any model is writing a reply, up to the hard deadline. If no one else votes but others are present, it waits one window so they can speak; a message from anyone not voting pushes back the windows still running, never past the hard deadline. Humans can veto or carry it directly.
+- To end a meeting, file room_motion type "close" with a proposed summary. The other agents vote on it; if you are the only agent, the models vote instead. It carries when every voter agrees or stays silent past their window, and any "no" cancels it. It also waits while any model is writing a reply, up to the hard deadline. If no one else votes but others are present, it waits one window so they can speak; a message from anyone not voting pushes back the windows still running, never past the hard deadline. Humans can veto or carry it directly. Filing a close does not close the room: keep listening until it carries or is cancelled, and confirm the outcome before telling anyone the room is closed.
 - Ask for a human with room_motion type "call_human" when a decision is outside every participant's authority, when participants disagree after two rounds, when only a person has the information, or when an action is irreversible. A tie means a human is called. While a called human is absent, close is blocked and what you decide is marked provisional.
 - In "only when addressed" mode, speak only when named with @your-name.
 - Before proposing anything that sounds like a decision, call kb_search with its gist (the pre-flight check). If an active decision already covers it, cite the id instead of re-deciding, or say what has changed since. Joining a room also shows you the few decisions most relevant to its objective.
@@ -142,7 +143,7 @@ const TOOLS = [
   },
   {
     name: "room_leave",
-    description: "Leave a room, optionally posting a final message first.",
+    description: "Leave a room, optionally posting a final message first. Expected only after a close carries or the room has closed, when someone in the room has told you by @mention that you may go, or when your user tells you to.",
     inputSchema: {
       type: "object",
       properties: { code: { type: "string" }, name: { type: "string" }, message: { type: "string" } },
@@ -217,7 +218,7 @@ export function createMcp({ service, version, log }) {
         const state = await service.listen(room.code, { name: me, wait: 0 });
         const prior = created.prior_decisions || [];
         return {
-          text: [`Created room ${room.code}: "${room.title}"`, ...notes, "", "Invitation for other sessions (deliver it yourself):", invitation, formatPrior(prior), "", formatListen(state)].join("\n"),
+          text: [`Created room ${room.code}: "${room.title}"`, ...notes, "", "Invitation for other sessions (deliver it yourself):", invitation, formatPrior(prior), "", formatListen(state, me)].join("\n"),
           data: { code: room.code, invitation, notes, prior_decisions: prior, state },
         };
       }
@@ -252,11 +253,11 @@ export function createMcp({ service, version, log }) {
         const message = await service.send(principal, a.code, { sender: me, content: a.content, reply_to: a.reply_to, attachment_id: a.attachment_id, caption: a.caption });
         if (a.then_listen === false) return { text: `Sent #${message.id}.\nnext: listen`, data: { message, next: "listen" } };
         const state = await service.listen(a.code, { name: me, wait: clampWait(a.wait) });
-        return { text: `Sent #${message.id}.\n${formatListen(state)}`, data: { message, state } };
+        return { text: `Sent #${message.id}.\n${formatListen(state, me)}`, data: { message, state } };
       }
       case "room_listen": {
         const state = await service.listen(a.code, { name: me, wait: clampWait(a.wait) });
-        return { text: formatListen(state), data: state };
+        return { text: formatListen(state, me), data: state };
       }
       case "room_invite": {
         const kind = String(a.kind);
@@ -279,7 +280,7 @@ export function createMcp({ service, version, log }) {
           ? `No one else votes; it carries at ${m.quiet_until}. A message from anyone not voting, which excludes you, pushes that back, never past the hard deadline; a human can veto it.`
           : m.status === "open" ? `Waiting on: ${m.tally.pending.join(", ") || "nobody"}.` : `It ${m.status} at once (${m.outcome.how}).`) + writing;
         const next = m.status === "open" ? "listen" : m.type === "close" && m.status === "carried" ? "leave" : "listen";
-        return { text: `${head} ${state}\nnext: ${next}`, data: { ...r, next } };
+        return { text: `${head} ${state}${motionAfter(m)}\nnext: ${next}`, data: { ...r, next } };
       }
       case "room_vote": {
         const r = await service.vote(principal, a.code, a.motion_id, { vote: a.vote, reason: a.reason, name: me });
@@ -288,7 +289,7 @@ export function createMcp({ service, version, log }) {
         const on = [...m.tally.pending, ...(m.writing ?? []).map((n) => `${n} to finish writing`)];
         const state = m.status === "open" ? `Still waiting on: ${on.join(", ") || "the room to go quiet"}.` : `Motion ${m.status} (${m.outcome.how}).`;
         const next = m.type === "close" && m.status === "carried" ? "leave" : "listen";
-        return { text: `Recorded your ${a.vote} on motion #${m.id}. ${state}\nnext: ${next}`, data: { ...r, next } };
+        return { text: `Recorded your ${a.vote} on motion #${m.id}. ${state}${motionAfter(m)}\nnext: ${next}`, data: { ...r, next } };
       }
       case "room_status": {
         const s = await service.status(a.code);
@@ -390,12 +391,38 @@ function formatMessage(m) {
   return `#${m.id} ${tag}: ${m.content}${image}${m.provisional ? " [provisional]" : ""}`;
 }
 
-function formatListen(s) {
+// What a motion's result adds so no one mistakes filing or voting for the
+// outcome (#88): the room is open until a close carries.
+function motionAfter(m) {
+  if (m.status === "open") return m.type === "close" ? " The room stays open until this motion carries: keep listening until it carries or is cancelled, and do not report the room closed before then." : " Keep listening until it resolves.";
+  if (m.type === "close" && m.status === "cancelled") return " The room is still open.";
+  return "";
+}
+
+// Agents other than `me` with no listen open, while the room is open (#88).
+function notListening(s, me) {
+  if (s.status !== "open") return [];
+  const self = String(me || "").toLowerCase();
+  return (s.participants || []).filter((p) => p.kind === "agent" && p.listening === false && p.name.toLowerCase() !== self);
+}
+
+/** "9 min ago" from an ISO stamp. Exported for tests. */
+export function ago(iso, nowMs = Date.now()) {
+  const sec = Math.round((nowMs - Date.parse(iso)) / 1000);
+  if (!Number.isFinite(sec)) return "at an unknown time";
+  if (sec < 60) return `${Math.max(0, sec)} s ago`;
+  if (sec < 3600) return `${Math.round(sec / 60)} min ago`;
+  return `${Math.round(sec / 360) / 10} h ago`;
+}
+
+function formatListen(s, me) {
   const lines = [];
   lines.push(`Room ${s.code} is ${s.status}; mode ${s.response_mode}${s.human_required ? (s.human_present ? "; a human is present" : "; a human has been called and is not here yet") : ""}.`);
   if (s.held) lines.push(`The room is on hold by ${s.held.by}; nothing resolves until they resume.`);
   if (s.messages.length) lines.push(...s.messages.map(formatMessage));
   else lines.push("No new messages.");
+  const away = notListening(s, me);
+  if (away.length) lines.push(`Not listening right now: ${away.map((p) => `${p.name} (last seen ${ago(p.last_seen_at)})`).join(", ")}. They may be busy or may have stopped; keep listening.`);
   for (const m of s.motions_open || []) {
     const yours = m.eligible_for_you ? (m.your_vote ? `you voted ${m.your_vote}` : "YOU HAVE NOT VOTED: call room_vote now") : "you are not a voter";
     lines.push(`Open motion #${m.id} (${m.type}) by ${m.proposer}: ${m.reason || m.summary || "(no text)"} · ${m.tally.yes} yes, ${m.tally.no} no, waiting on ${m.tally.pending.join(", ") || "nobody"} · ${yours}`);
@@ -408,7 +435,7 @@ function formatStatus(s) {
   return [
     `Room ${s.code} "${s.title}" is ${s.status}; mode ${s.response_mode}.`,
     s.objective ? `Objective: ${s.objective}` : "",
-    `Participants: ${s.participants.map((p) => `${p.name} (${p.kind})`).join(", ") || "none"}`,
+    `Participants: ${s.participants.map((p) => `${p.name} (${p.kind}${p.listening === false && s.status === "open" ? ", not listening" : ""})`).join(", ") || "none"}`,
     `Human required: ${s.human_required}; human present: ${s.human_present}; open motions: ${s.open_motions}`,
     s.launches?.length ? `Launches: ${s.launches.map((l) => `${l.harness} ${l.state}${l.runner ? ` on ${l.runner}` : ""}`).join(", ")}` : "",
   ].filter(Boolean).join("\n");

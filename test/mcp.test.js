@@ -107,7 +107,7 @@ test("two agents and a human meet through the tools", async () => {
   assert.match(result.content[0].text, /Ana \(human\): Ship it\./);
 
   const status = await call("room_status", { code });
-  assert.match(status.content[0].text, /tool-builder \(agent\), consumer-app \(agent\), Ana \(human\)/);
+  assert.match(status.content[0].text, /tool-builder \(agent, not listening\), consumer-app \(agent\), Ana \(human\)/);
   assert.equal(status.structuredContent.human_present, true);
 
   const list = await call("room_list", { name: "consumer-app" });

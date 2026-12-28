@@ -13,6 +13,7 @@ import { Store, isRoomCode, FormatTooNewError } from "./store.js";
 import * as rooms from "./rooms.js";
 import { Auth } from "./auth.js";
 import { RoomEvents } from "./events.js";
+import { Presence } from "./presence.js";
 import { ModelParticipant } from "./models.js";
 import { createMcp } from "./mcp.js";
 import { createNotifier } from "./notify.js";
@@ -74,6 +75,19 @@ export function createApp(config = loadConfig()) {
   const store = new Store(config.dataDir);
   const auth = new Auth(store, { sessionDays: config.sessionDays });
   const events = new RoomEvents();
+  // Agents with a listen open (#88). A change is published only while the room
+  // is open; the page and other agents read it from the room's participants.
+  const presence = new Presence({
+    onChange(code, name, listening) {
+      let open = false;
+      try {
+        open = store.loadRoom(code)?.status === "open";
+      } catch {
+        open = false;
+      }
+      if (open) events.notify(code, { type: "participant", action: "presence", participant: { name, listening } });
+    },
+  });
   const limiter = new RateLimiter();
   const startedAt = Date.now();
   const queues = new Map(); // per-room promise chain, belt and braces (DESIGN.md 3.1)
@@ -811,7 +825,7 @@ export function createApp(config = loadConfig()) {
       const room = loadOr404(code);
       // writers is judged here, on the server's clock, so the page agrees with
       // the evaluator however far off the browser's clock is.
-      return { room: { ...room, messages: withUrls(code, room.messages), writers: rooms.writers(room) }, invitation: invitationText(room, config.publicOrigin) };
+      return { room: { ...room, participants: presence.annotate(code, room.participants), messages: withUrls(code, room.messages), writers: rooms.writers(room) }, invitation: invitationText(room, config.publicOrigin) };
     },
 
     async list(name) {
@@ -885,6 +899,7 @@ export function createApp(config = loadConfig()) {
 
     async leave(principal, code, body) {
       const participant = await withRoomPublishingClocks(code, (room) => rooms.leaveRoom(room, body.name || principal.name, body.message));
+      presence.forget(code, participant.name);
       events.notify(code, { type: "participant", action: "left", participant });
       return participant;
     },
@@ -976,10 +991,16 @@ export function createApp(config = loadConfig()) {
       let room = loadOr404(code);
       let { participant, messages } = snapshot(room);
       const deadline = Date.now() + maxWait * 1000;
-      while (!worthWaking(room, messages, participant) && Date.now() < deadline) {
-        await events.waitForChange(code, Math.ceil((deadline - Date.now()) / 1000));
-        room = loadOr404(code);
-        ({ participant, messages } = snapshot(room));
+      // An agent waiting here is listening; one that only polls (wait 0) is not.
+      const stopListening = participant?.kind === "agent" && maxWait > 0 && room.status === "open" ? presence.start(code, participant.name) : null;
+      try {
+        while (!worthWaking(room, messages, participant) && Date.now() < deadline) {
+          await events.waitForChange(code, Math.ceil((deadline - Date.now()) / 1000));
+          room = loadOr404(code);
+          ({ participant, messages } = snapshot(room));
+        }
+      } finally {
+        stopListening?.();
       }
 
       let cursor = explicitAfter ?? 0;
@@ -1009,7 +1030,7 @@ export function createApp(config = loadConfig()) {
         human_required: room.human_required,
         human_present: room.human_present,
         held: room.held,
-        participants: room.participants.map(({ name: n, kind, last_seen_at }) => ({ name: n, kind, last_seen_at })),
+        participants: presence.annotate(code, room.participants.map(({ name: n, kind, last_seen_at }) => ({ name: n, kind, last_seen_at }))),
         motions_open: rooms.openMotions(room).map((m) => rooms.motionView(m, participant?.name ?? null)),
         messages: withUrls(code, messages),
         cursor,
@@ -1018,7 +1039,8 @@ export function createApp(config = loadConfig()) {
     },
 
     async status(code) {
-      return rooms.summarizeRoom(loadOr404(code));
+      const summary = rooms.summarizeRoom(loadOr404(code));
+      return { ...summary, participants: presence.annotate(code, summary.participants) };
     },
 
     async setMode(principal, code, mode) {
@@ -1845,6 +1867,7 @@ export function createApp(config = loadConfig()) {
     config,
     store,
     auth,
+    presence,
     events,
     service,
     server,
@@ -1907,6 +1930,7 @@ export function createApp(config = loadConfig()) {
       await captionsInFlight.catch(() => {});
       for (const mp of models.values()) mp.stop();
       models.clear();
+      presence.clear();
       for (const set of events.subscribers.values()) for (const res of set) res.end();
       for (const res of events.lobby) res.end();
       for (const r of runners.values()) if (r.res) r.res.end();

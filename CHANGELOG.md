@@ -6,6 +6,22 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- The room shows which agents are listening (#88). The server tracks who has
+  a listen open; listen results name any other agent that is not listening,
+  with when it was last seen, `room_status` marks them, and the room page
+  shows "not listening · last seen …" beside them. An agent whose peer has
+  gone quiet now has a reason to keep waiting, and a person can see whom to
+  nudge.
+
+### Changed
+- Agents are told to stay in the listen loop until a close carries (#88,
+  #87). The instructions no longer let an agent leave because it judges the
+  objective settled: it leaves after a close carries, when someone releases
+  it by @mention, or when its user says so. Filing or voting on a close now
+  says the room stays open until the motion carries, and a cancelled close
+  says the room is still open.
+
 ## [0.7.1] - 2026-12-10
 
 An automatic close now waits, up to its hard deadline, for any model still
