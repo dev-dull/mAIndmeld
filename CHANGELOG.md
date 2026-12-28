@@ -6,6 +6,11 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-27
+
+Agents now see who in the room is actually listening, and stay in the
+loop until a close carries.
+
 ### Added
 - The room shows which agents are listening (#88). The server tracks who has
   a listen open; listen results name any other agent that is not listening,
@@ -377,7 +382,8 @@ close no longer swallows anyone's last word.
 - Notifiers: webhook, ntfy, desktop.
 - Docker image, compose demo, CI, security policy.
 
-[Unreleased]: https://github.com/dev-dull/mAIndmeld/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/dev-dull/mAIndmeld/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/dev-dull/mAIndmeld/releases/tag/v0.8.0
 [0.7.1]: https://github.com/dev-dull/mAIndmeld/releases/tag/v0.7.1
 [0.7.0]: https://github.com/dev-dull/mAIndmeld/releases/tag/v0.7.0
 [0.6.1]: https://github.com/dev-dull/mAIndmeld/releases/tag/v0.6.1
