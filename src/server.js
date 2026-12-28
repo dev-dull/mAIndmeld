@@ -1272,6 +1272,7 @@ export function createApp(config = loadConfig()) {
           if (result !== "keep") abandonCandidates.delete(code);
           if (result === "abandoned") {
             unscheduleMotions(code);
+            presence.drop(code); // abandoning does not pass through afterClose
             endLaunchesFor(code, "room abandoned").catch((e) => log(`launches ${code}: ${e.message}`));
             events.notify(code, { type: "room", room: rooms.summarizeRoom(room) });
             abandoned.push(code);
