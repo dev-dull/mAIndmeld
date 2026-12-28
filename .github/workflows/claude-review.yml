@@ -57,7 +57,7 @@ jobs:
       # Pinned by commit rather than the moving v1 tag: this is a third-party
       # action that receives an API key, and the repository pins what it runs
       # elsewhere too. Dependabot keeps the pin current.
-      - uses: anthropics/claude-code-action@74da8f1782ddf3949a4eb4625ff24645878bae2d # v1.0.296
+      - uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
         if: steps.key.outputs.configured == 'true'
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
