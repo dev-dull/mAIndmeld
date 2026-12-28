@@ -28,7 +28,15 @@ export function parseCookies(header) {
   for (const part of header.split(";")) {
     const idx = part.indexOf("=");
     if (idx === -1) continue;
-    out.set(part.slice(0, idx).trim(), decodeURIComponent(part.slice(idx + 1).trim()));
+    const raw = part.slice(idx + 1).trim();
+    let value = raw;
+    try {
+      value = decodeURIComponent(raw);
+    } catch {
+      // Another app on a parent domain can send a cookie that is not valid
+      // percent-encoding; keep its raw value instead of failing the request.
+    }
+    out.set(part.slice(0, idx).trim(), value);
   }
   return out;
 }
