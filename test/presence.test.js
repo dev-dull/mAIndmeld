@@ -136,6 +136,20 @@ test("presence changes reach the room's event stream, and a leaver is forgotten"
   }
 });
 
+test("a closed room's presence is dropped once its last listener goes quiet", async () => {
+  const created = await call("room_create", { title: "Presence cleanup", name: "c1" });
+  const code = created.structuredContent.code;
+  await call("room_join", { code, name: "c2" });
+  const open = call("room_listen", { code, name: "c2", wait: 5 });
+  await sleep(80);
+  assert.ok(s.app.presence.rooms.has(code));
+  await call("room_motion", { code, type: "close", summary: "Done.", name: "c1" });
+  await open; // woken by the motion
+  await call("room_vote", { code, motion_id: 1, vote: "yes", name: "c2" });
+  await sleep(150);
+  assert.equal(s.app.presence.rooms.has(code), false);
+});
+
 test("motion and vote results say the room stays open until a close carries", async () => {
   const created = await call("room_create", { title: "Motion text", name: "p1" });
   const code = created.structuredContent.code;

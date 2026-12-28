@@ -86,6 +86,8 @@ export function createApp(config = loadConfig()) {
         open = false;
       }
       if (open) events.notify(code, { type: "participant", action: "presence", participant: { name, listening } });
+      // A closed room's last listener has gone quiet: nothing more to track there.
+      else if (!listening) presence.drop(code);
     },
   });
   const limiter = new RateLimiter();
